@@ -1,0 +1,6 @@
+{
+  "name": "RJSP Medial Player",
+  "description": "Lightweight modern desktop media player by (RJSP) Rodney Jan S. Parian featuring universal video/audio playback, real-time subtitle syncing, 10-band equalizer, and cloud streaming built with Electron and React.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
