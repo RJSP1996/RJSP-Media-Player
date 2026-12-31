@@ -191,6 +191,11 @@ async function main() {
   });
 
   fs.renameSync(tempZipPath, zipPath);
+  for (const entry of fs.readdirSync(outDir)) {
+    if (/^RJSP-Media-Player-Build-Kit-v[\d.]+-win64\.zip$/i.test(entry) && entry !== zipFilename) {
+      fs.unlinkSync(path.join(outDir, entry));
+    }
+  }
   const finalSize = fs.statSync(zipPath).size;
   console.log(
     `Build Kit ZIP ready: ${zipPath} (${(finalSize / (1024 * 1024)).toFixed(2)} MB / ${finalSize} bytes)`

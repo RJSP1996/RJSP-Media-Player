@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import {
   FolderOpen,
   Trash2,
@@ -84,7 +84,7 @@ const TABS: Array<{ id: DrawerTab; label: string }> = [
   { id: 'audio', label: 'Audio' },
 ];
 
-export function SidePanel({
+export const SidePanel = memo(function SidePanel({
   open,
   isOverlay,
   widthPx,
@@ -830,4 +830,4 @@ export function SidePanel({
       </div>
     </aside>
   );
-}
+});

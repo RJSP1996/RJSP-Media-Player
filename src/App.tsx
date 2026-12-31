@@ -199,10 +199,17 @@ export default function App() {
   const [isBuffering, setIsBuffering] = useState(false);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
+  const currentTimeRef = useRef(0);
+  currentTimeRef.current = currentTime;
+  const lastUiTimeRef = useRef(-1);
   const [duration, setDuration] = useState(
     () => initialQueueState.queue.find((q) => q.id === initialQueueState.activeId)?.duration ?? 0
   );
+  const durationRef = useRef(duration);
+  durationRef.current = duration;
   const [volume, setVolume] = useState(0.85);
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
   const [muted, setMuted] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [repeat, setRepeat] = useState<RepeatMode>('off');
@@ -241,6 +248,8 @@ export default function App() {
     () => queue.find((item) => item.id === activeId) ?? null,
     [queue, activeId]
   );
+  const activeItemRef = useRef(activeItem);
+  activeItemRef.current = activeItem;
 
   const shouldUseCors = useMemo(() => {
     if (!activeItem) return true;
@@ -723,6 +732,7 @@ export default function App() {
     const nextIdx = getNextQueueIndex(idx, queue.length, repeat, shuffle);
     if (nextIdx >= 0) {
       setActiveId(queue[nextIdx].id);
+      lastUiTimeRef.current = -1;
       setCurrentTime(0);
       setIsPlaying(true);
     } else {
@@ -732,7 +742,8 @@ export default function App() {
 
   const handlePrevious = useCallback(() => {
     if (queue.length === 0) return;
-    if (currentTime > 4) {
+    if (currentTimeRef.current > 4) {
+      lastUiTimeRef.current = -1;
       setCurrentTime(0);
       if (videoRef.current) {
         videoRef.current.currentTime = 0;
@@ -742,9 +753,10 @@ export default function App() {
     const idx = queue.findIndex((i) => i.id === activeId);
     const prevIdx = idx > 0 ? idx - 1 : queue.length - 1;
     setActiveId(queue[prevIdx].id);
+    lastUiTimeRef.current = -1;
     setCurrentTime(0);
     setIsPlaying(true);
-  }, [queue, activeId, currentTime]);
+  }, [queue, activeId]);
 
   // Wire native <video> element events + per-file resume timestamp saving/restoring
   useEffect(() => {
@@ -754,19 +766,26 @@ export default function App() {
     const onTimeUpdate = () => {
       if (!activeItem) return;
       const t = usingRemuxRef.current ? remuxOffsetRef.current + video.currentTime : video.currentTime;
-      const totalDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : duration;
+      const totalDur =
+        Number.isFinite(video.duration) && video.duration > 0 ? video.duration : durationRef.current;
 
       if (shouldLoopAB(t, loopA, loopB) && loopA !== null) {
         if (!usingRemuxRef.current) {
           video.currentTime = loopA;
         }
+        lastUiTimeRef.current = loopA;
         setCurrentTime(loopA);
         return;
       }
-      setCurrentTime(t);
+
+      const quantized = Math.round(t * 10) / 10;
+      if (Math.abs(quantized - lastUiTimeRef.current) >= 0.09) {
+        lastUiTimeRef.current = quantized;
+        setCurrentTime(quantized);
+      }
 
       const now = Date.now();
-      if (settings.rememberPosition && now - lastResumeWriteRef.current >= 1500) {
+      if (settings.rememberPosition && now - lastResumeWriteRef.current >= 5000) {
         lastResumeWriteRef.current = now;
         recordResumePosition(activeItem, t, totalDur);
       }
@@ -776,9 +795,10 @@ export default function App() {
       if (!activeItem) return;
       setIsBuffering(false);
       const videoDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
-      const effectiveDur = usingRemuxRef.current ? duration || videoDur : videoDur || duration;
+      const curDuration = durationRef.current;
+      const effectiveDur = usingRemuxRef.current ? curDuration || videoDur : videoDur || curDuration;
 
-      if (effectiveDur > 0 && effectiveDur !== duration) {
+      if (effectiveDur > 0 && effectiveDur !== curDuration) {
         setDuration(effectiveDur);
       }
       if (videoDur > 0 || video.videoWidth > 0) {
@@ -808,6 +828,7 @@ export default function App() {
         const resumeSec = getResumeTimeForItem(resumeMapRef.current, activeItem);
         if (resumeSec > 0 && resumeSec < effectiveDur - 3) {
           video.currentTime = resumeSec;
+          lastUiTimeRef.current = resumeSec;
           setCurrentTime(resumeSec);
           triggerOsd('info', 'Resumed', formatDuration(resumeSec));
         }
@@ -817,7 +838,8 @@ export default function App() {
     const onPause = () => {
       if (!activeItem) return;
       const t = usingRemuxRef.current ? remuxOffsetRef.current + video.currentTime : video.currentTime;
-      const totalDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : duration;
+      const totalDur =
+        Number.isFinite(video.duration) && video.duration > 0 ? video.duration : durationRef.current;
       recordResumePosition(activeItem, t, totalDur);
     };
 
@@ -836,7 +858,8 @@ export default function App() {
     };
     const onEnded = () => {
       if (activeItem && settings.rememberPosition) {
-        const totalDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : duration;
+        const totalDur =
+          Number.isFinite(video.duration) && video.duration > 0 ? video.duration : durationRef.current;
         recordResumePosition(activeItem, totalDur, totalDur);
       }
       handleNext();
@@ -872,7 +895,6 @@ export default function App() {
     };
   }, [
     activeItem,
-    duration,
     loopA,
     loopB,
     settings.rememberPosition,
@@ -883,6 +905,23 @@ export default function App() {
     recordResumePosition,
     triggerOsd,
   ]);
+
+  // Persist latest timestamp cleanly when closing window or navigating away
+  useEffect(() => {
+    const flushPosition = () => {
+      const item = activeItemRef.current;
+      if (!item || !settings.rememberPosition) return;
+      const nextMap = upsertResumeEntry(
+        resumeMapRef.current,
+        item,
+        currentTimeRef.current,
+        durationRef.current
+      );
+      saveResumeMap(nextMap);
+    };
+    window.addEventListener('pagehide', flushPosition);
+    return () => window.removeEventListener('pagehide', flushPosition);
+  }, [settings.rememberPosition]);
 
   // Fullscreen listener
   useEffect(() => {
@@ -901,16 +940,18 @@ export default function App() {
   }, []);
 
   const handleTogglePlay = useCallback(() => {
-    if (!activeItem) return;
+    if (!activeItemRef.current) return;
     ensureContext();
     setIsPlaying((p) => !p);
-  }, [activeItem, ensureContext]);
+  }, [ensureContext]);
 
   const handleStop = useCallback(() => {
-    if (activeItem) {
-      recordResumePosition(activeItem, currentTime, duration);
+    const item = activeItemRef.current;
+    if (item) {
+      recordResumePosition(item, currentTimeRef.current, durationRef.current);
     }
     setIsPlaying(false);
+    lastUiTimeRef.current = -1;
     setCurrentTime(0);
     remuxOffsetRef.current = 0;
     if (videoRef.current) {
@@ -920,22 +961,25 @@ export default function App() {
       }
     }
     showToast('Stopped');
-  }, [activeItem, currentTime, duration, recordResumePosition, showToast]);
+  }, [recordResumePosition, showToast]);
 
   const handleSeek = useCallback(
     (timeSeconds: number) => {
-      const clamped = Math.max(0, Math.min(duration || 0, timeSeconds));
+      const dur = durationRef.current;
+      const item = activeItemRef.current;
+      const clamped = Math.max(0, Math.min(dur || 0, timeSeconds));
+      lastUiTimeRef.current = clamped;
       setCurrentTime(clamped);
       const chapter = findActiveChapter(chapters, clamped);
       triggerOsd(
         'seek',
         chapter ? chapter.title : 'Seek',
-        `${formatDuration(clamped)} / ${formatDuration(duration)}`,
-        duration > 0 ? (clamped / duration) * 100 : undefined
+        `${formatDuration(clamped)} / ${formatDuration(dur)}`,
+        dur > 0 ? (clamped / dur) * 100 : undefined
       );
 
-      if (usingRemuxRef.current && window.electronAPI && activeItem) {
-        const probeTarget = activeItem.nativePath || activeItem.url;
+      if (usingRemuxRef.current && window.electronAPI && item) {
+        const probeTarget = item.nativePath || item.url;
         remuxOffsetRef.current = clamped;
         setIsBuffering(true);
         void window.electronAPI
@@ -943,7 +987,7 @@ export default function App() {
             source: probeTarget,
             startSeconds: clamped,
             audioStreamIndex: remuxAudioIndexRef.current,
-            kind: activeItem.kind,
+            kind: item.kind,
           })
           .then((remuxUrl) => {
             const video = videoRef.current;
@@ -961,7 +1005,7 @@ export default function App() {
         videoRef.current.currentTime = clamped;
       }
     },
-    [duration, chapters, activeItem, shouldUseCors, playVideoSafely, triggerOsd]
+    [chapters, shouldUseCors, playVideoSafely, triggerOsd]
   );
 
   const handleSetSpeed = useCallback(
@@ -987,6 +1031,7 @@ export default function App() {
   const handleSelectAudioTrack = useCallback(
     (trackId: string) => {
       const track = audioTracks.find((t) => t.id === trackId);
+      const item = activeItemRef.current;
       if (!track) return;
       setActiveAudioTrackId(trackId);
       triggerOsd('track', 'Audio Stream', track.label);
@@ -996,17 +1041,18 @@ export default function App() {
         return;
       }
 
-      if (window.electronAPI && activeItem) {
+      if (window.electronAPI && item) {
+        const pos = currentTimeRef.current;
         remuxAudioIndexRef.current = track.index;
         usingRemuxRef.current = true;
-        remuxOffsetRef.current = currentTime;
+        remuxOffsetRef.current = pos;
         setIsBuffering(true);
         void window.electronAPI
           .getRemuxStreamUrl({
-            source: activeItem.nativePath || activeItem.url,
-            startSeconds: currentTime,
+            source: item.nativePath || item.url,
+            startSeconds: pos,
             audioStreamIndex: track.index,
-            kind: activeItem.kind,
+            kind: item.kind,
           })
           .then((remuxUrl) => {
             const video = videoRef.current;
@@ -1019,7 +1065,7 @@ export default function App() {
           });
       }
     },
-    [audioTracks, activeItem, currentTime, shouldUseCors, playVideoSafely, triggerOsd]
+    [audioTracks, shouldUseCors, playVideoSafely, triggerOsd]
   );
 
   const handleSelectSubtitleTrack = useCallback(
@@ -1504,25 +1550,196 @@ export default function App() {
   }, [triggerOsd]);
 
   const handleCycleABLoop = useCallback(() => {
+    const cur = currentTimeRef.current;
     if (loopA === null) {
-      setLoopA(currentTime);
-      triggerOsd('info', 'Loop Point A', formatDuration(currentTime));
+      setLoopA(cur);
+      triggerOsd('info', 'Loop Point A', formatDuration(cur));
     } else if (loopB === null) {
-      if (currentTime <= loopA + 0.5) {
+      if (cur <= loopA + 0.5) {
         setLoopA(null);
         triggerOsd('info', 'A–B Loop', 'Cleared');
       } else {
-        setLoopB(currentTime);
-        triggerOsd('info', 'A–B Loop', `${formatDuration(loopA)} → ${formatDuration(currentTime)}`);
+        setLoopB(cur);
+        triggerOsd('info', 'A–B Loop', `${formatDuration(loopA)} → ${formatDuration(cur)}`);
       }
     } else {
       setLoopA(null);
       setLoopB(null);
       triggerOsd('info', 'A–B Loop', 'Cleared');
     }
-  }, [loopA, loopB, currentTime, triggerOsd]);
+  }, [loopA, loopB, triggerOsd]);
 
-  // Global VLC-familiar keyboard shortcuts
+  const handleToggleMute = useCallback(() => {
+    setMuted((m) => {
+      const next = !m;
+      triggerOsd(
+        'mute',
+        next ? 'Muted' : 'Unmuted',
+        undefined,
+        next ? 0 : (volumeRef.current / 2) * 100
+      );
+      return next;
+    });
+  }, [triggerOsd]);
+
+  const handleResetSubtitle = useCallback(() => {
+    setSubtitleOffsetMs(0);
+    triggerOsd('subtitle', 'Subtitle Sync', '0 ms');
+  }, [triggerOsd]);
+
+  const handleOpenDrawerTab = useCallback((tab: DrawerTab) => {
+    setDrawerTab(tab);
+    setDrawerOpen(true);
+  }, []);
+
+  const handleToggleDrawer = useCallback(() => {
+    setDrawerOpen((d) => !d);
+  }, []);
+
+  const handleCloseDrawer = useCallback(() => {
+    setDrawerOpen(false);
+  }, []);
+
+  const handleCloseModal = useCallback(() => {
+    setActiveModal(null);
+  }, []);
+
+  const handleOpenStreamModal = useCallback(() => {
+    setActiveModal('stream');
+  }, []);
+
+  const handleOpenVideoFxModal = useCallback(() => {
+    setActiveModal('videoFx');
+  }, []);
+
+  const handleOpenLocalFilesSync = useCallback(() => {
+    void handleOpenLocalFiles();
+  }, [handleOpenLocalFiles]);
+
+  const handleOpenSubtitleFileSync = useCallback(() => {
+    void handleOpenSubtitleFile();
+  }, [handleOpenSubtitleFile]);
+
+  const handleDownloadBuildKitSync = useCallback(() => {
+    void handleDownloadBuildKit();
+  }, [handleDownloadBuildKit]);
+
+  const handleStageInteract = useCallback(() => {
+    ensureContext();
+    setDrawerOpen((open) => (settings.autoCollapseDrawer && open ? false : open));
+  }, [ensureContext, settings.autoCollapseDrawer]);
+
+  const handleSelectMedia = useCallback(
+    (id: string) => {
+      ensureContext();
+      const item = activeItemRef.current;
+      if (item) {
+        recordResumePosition(item, currentTimeRef.current, durationRef.current);
+      }
+      setActiveId(id);
+      setIsPlaying(true);
+      if (settings.autoCollapseDrawer) {
+        setDrawerOpen(false);
+      }
+    },
+    [ensureContext, recordResumePosition, settings.autoCollapseDrawer]
+  );
+
+  const handleRemoveMedia = useCallback(
+    (id: string) => {
+      setQueue((prev) => {
+        const next = prev.filter((item) => item.id !== id);
+        if (activeItemRef.current?.id === id) {
+          setActiveId(next[0]?.id ?? null);
+          setIsPlaying(false);
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleClearQueue = useCallback(() => {
+    setQueue([]);
+    setActiveId(null);
+    setIsPlaying(false);
+  }, []);
+
+  const handleSyncCueToNow = useCallback(
+    (cueStartMs: number) => {
+      const offset = calculateSyncOffsetMs(cueStartMs, currentTimeRef.current * 1000);
+      setSubtitleOffsetMs(offset);
+      triggerOsd('subtitle', 'Synced Cue', `${offset > 0 ? `+${offset}` : offset} ms`);
+    },
+    [triggerOsd]
+  );
+
+  const handleDeleteStream = useCallback(
+    (id: string) => {
+      setStreams((prev) => prev.filter((s) => s.id !== id));
+      showToast('Removed saved stream');
+    },
+    [showToast]
+  );
+
+  const handleUpdateEq = useCallback((patch: Partial<AudioEqState>) => {
+    setEq((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleVolumeChange = useCallback(
+    (v: number) => {
+      setVolume(v);
+      if (v > 0) setMuted(false);
+      triggerOsd('volume', 'Volume', `${Math.round(v * 100)}%`, (v / 2) * 100);
+    },
+    [triggerOsd]
+  );
+
+  const handleToggleShuffle = useCallback(() => {
+    setShuffle((s) => !s);
+  }, []);
+
+  const handleToggleSubtitles = useCallback(() => {
+    setSettings((prev) => {
+      const next = !prev.subtitleStyle.enabled;
+      triggerOsd('subtitle', 'Subtitles', next ? 'On' : 'Off');
+      return {
+        ...prev,
+        subtitleStyle: { ...prev.subtitleStyle, enabled: next },
+      };
+    });
+  }, [triggerOsd]);
+
+  const handleSelectSubtitleTrackSync = useCallback(
+    (id: string | null) => {
+      void handleSelectSubtitleTrack(id);
+    },
+    [handleSelectSubtitleTrack]
+  );
+
+  const handleUpdateSettings = useCallback((patch: Partial<AppSettings>) => {
+    setSettings((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleResetSettings = useCallback(() => {
+    setSettings(DEFAULT_SETTINGS);
+    showToast('Preferences reset to defaults');
+  }, [showToast]);
+
+  const handleUpdateVideoFx = useCallback((patch: Partial<VideoEffects>) => {
+    setVideoFx((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleResetVideoFx = useCallback(() => {
+    setVideoFx(DEFAULT_VIDEO_FX);
+    showToast('Video adjustments reset');
+  }, [showToast]);
+
+  const handleImportM3uFile = useCallback(() => {
+    m3uInputRef.current?.click();
+  }, []);
+
+  // Global VLC-familiar keyboard shortcuts (ref-backed so listener never churns during playback)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -1551,11 +1768,7 @@ export default function App() {
           break;
         case 'm':
         case 'M':
-          setMuted((m) => {
-            const next = !m;
-            triggerOsd('mute', next ? 'Muted' : 'Unmuted', undefined, next ? 0 : (volume / 2) * 100);
-            return next;
-          });
+          handleToggleMute();
           break;
         case 'f':
         case 'F':
@@ -1571,11 +1784,11 @@ export default function App() {
           break;
         case 'ArrowRight':
           e.preventDefault();
-          handleSeek(currentTime + settings.seekStepSeconds);
+          handleSeek(currentTimeRef.current + settings.seekStepSeconds);
           break;
         case 'ArrowLeft':
           e.preventDefault();
-          handleSeek(currentTime - settings.seekStepSeconds);
+          handleSeek(currentTimeRef.current - settings.seekStepSeconds);
           break;
         case 'ArrowUp':
           e.preventDefault();
@@ -1636,12 +1849,11 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     activeModal,
-    currentTime,
-    volume,
     settings.seekStepSeconds,
     playbackRate,
     handleTogglePlay,
     handleStop,
+    handleToggleMute,
     handleToggleFullscreen,
     handleToggleMiniMode,
     handleToggleAlwaysOnTop,
@@ -1655,29 +1867,29 @@ export default function App() {
   ]);
 
   // Native window control actions (Electron IPC with clean Web Preview behavior)
-  const handleMinimize = () => {
+  const handleMinimize = useCallback(() => {
     if (window.electronAPI) {
       void window.electronAPI.minimize();
     } else {
       showToast('Minimize works inside the native Windows desktop app');
     }
-  };
+  }, [showToast]);
 
-  const handleToggleMaximize = () => {
+  const handleToggleMaximize = useCallback(() => {
     if (window.electronAPI) {
       void window.electronAPI.toggleMaximize().then(setIsMaximized);
     } else {
       handleToggleFullscreen();
     }
-  };
+  }, [handleToggleFullscreen]);
 
-  const handleClose = () => {
+  const handleClose = useCallback(() => {
     if (window.electronAPI) {
       void window.electronAPI.close();
     } else {
       showToast('Close window works inside the native Windows desktop app');
     }
-  };
+  }, [showToast]);
 
   const canPiP =
     typeof document !== 'undefined' &&
@@ -1754,34 +1966,22 @@ export default function App() {
         onClose={handleClose}
         onToggleMiniMode={handleToggleMiniMode}
         onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
-        onOpenLocalFiles={() => void handleOpenLocalFiles()}
-        onOpenSubtitleFile={() => void handleOpenSubtitleFile()}
-        onDownloadBuildKit={() => void handleDownloadBuildKit()}
+        onOpenLocalFiles={handleOpenLocalFilesSync}
+        onOpenSubtitleFile={handleOpenSubtitleFileSync}
+        onDownloadBuildKit={handleDownloadBuildKitSync}
         onOpenModal={setActiveModal}
-        onOpenDrawerTab={(tab) => {
-          setDrawerTab(tab);
-          setDrawerOpen(true);
-        }}
-        onToggleDrawer={() => setDrawerOpen((d) => !d)}
+        onOpenDrawerTab={handleOpenDrawerTab}
+        onToggleDrawer={handleToggleDrawer}
         onTogglePlay={handleTogglePlay}
         onStop={handleStop}
         onNext={handleNext}
         onPrevious={handlePrevious}
         onToggleFullscreen={handleToggleFullscreen}
         onShiftSubtitle={handleShiftSubtitle}
-        onResetSubtitle={() => {
-          setSubtitleOffsetMs(0);
-          triggerOsd('subtitle', 'Subtitle Sync', '0 ms');
-        }}
+        onResetSubtitle={handleResetSubtitle}
         onSetSpeed={handleSetSpeed}
         onSnapshot={handleSnapshot}
-        onToggleMute={() =>
-          setMuted((m) => {
-            const next = !m;
-            triggerOsd('mute', next ? 'Muted' : 'Unmuted', undefined, next ? 0 : (volume / 2) * 100);
-            return next;
-          })
-        }
+        onToggleMute={handleToggleMute}
       />
 
       {/* Main Split Workspace: Stage + Collapsible Side Drawer */}
@@ -1806,16 +2006,11 @@ export default function App() {
           buildKitInfo={buildKitInfo}
           buildKitProgress={buildKitProgress}
           onTogglePlay={handleTogglePlay}
-          onStageInteract={() => {
-            ensureContext();
-            if (settings.autoCollapseDrawer && drawerOpen) {
-              setDrawerOpen(false);
-            }
-          }}
-          onOpenLocalFiles={() => void handleOpenLocalFiles()}
-          onOpenStreamModal={() => setActiveModal('stream')}
+          onStageInteract={handleStageInteract}
+          onOpenLocalFiles={handleOpenLocalFilesSync}
+          onOpenStreamModal={handleOpenStreamModal}
           onToggleFullscreen={handleToggleFullscreen}
-          onDownloadBuildKit={() => void handleDownloadBuildKit()}
+          onDownloadBuildKit={handleDownloadBuildKitSync}
         />
 
         <SidePanel
@@ -1824,66 +2019,36 @@ export default function App() {
           widthPx={displayProfile.drawerWidth}
           activeTab={drawerTab}
           onTabChange={setDrawerTab}
-          onClose={() => setDrawerOpen(false)}
+          onClose={handleCloseDrawer}
           onPointerInsideChange={handlePanelPointerChange}
           queue={queue}
           activeId={activeId}
           resumeMap={resumeMap}
-          onSelectMedia={(id) => {
-            ensureContext();
-            if (activeItem) {
-              recordResumePosition(activeItem, currentTime, duration);
-            }
-            setActiveId(id);
-            setIsPlaying(true);
-            if (settings.autoCollapseDrawer) {
-              setDrawerOpen(false);
-            }
-          }}
-          onRemoveMedia={(id) => {
-            setQueue((prev) => {
-              const next = prev.filter((item) => item.id !== id);
-              if (activeId === id) {
-                setActiveId(next[0]?.id ?? null);
-                setIsPlaying(false);
-              }
-              return next;
-            });
-          }}
+          onSelectMedia={handleSelectMedia}
+          onRemoveMedia={handleRemoveMedia}
           onReorderQueue={handleReorderQueue}
-          onClearQueue={() => {
-            setQueue([]);
-            setActiveId(null);
-            setIsPlaying(false);
-          }}
-          onOpenLocalFiles={() => void handleOpenLocalFiles()}
+          onClearQueue={handleClearQueue}
+          onOpenLocalFiles={handleOpenLocalFilesSync}
           subtitles={subtitles}
           subtitleFileName={subtitleFileName}
           subtitleOffsetMs={subtitleOffsetMs}
           subtitleStyle={settings.subtitleStyle}
           activeCueId={activeCue?.id ?? null}
-          currentTime={currentTime}
-          onLoadSubtitleFile={() => void handleOpenSubtitleFile()}
+          currentTime={drawerOpen && drawerTab === 'subtitles' ? currentTime : 0}
+          onLoadSubtitleFile={handleOpenSubtitleFileSync}
           onShiftSubtitle={handleShiftSubtitle}
           onSetSubtitleOffset={setSubtitleOffsetMs}
-          onSyncCueToNow={(cueStartMs) => {
-            const offset = calculateSyncOffsetMs(cueStartMs, currentTime * 1000);
-            setSubtitleOffsetMs(offset);
-            triggerOsd('subtitle', 'Synced Cue', `${offset > 0 ? `+${offset}` : offset} ms`);
-          }}
+          onSyncCueToNow={handleSyncCueToNow}
           onUpdateSubtitleStyle={handleUpdateSubtitleStyle}
           onSeekToSeconds={handleSeek}
           onExportSubtitles={handleExportSubtitles}
           streams={streams}
           onPlayStream={handlePlayStream}
           onEnqueueStream={handleEnqueueStream}
-          onDeleteStream={(id) => {
-            setStreams((prev) => prev.filter((s) => s.id !== id));
-            showToast('Removed saved stream');
-          }}
-          onOpenAddStreamModal={() => setActiveModal('stream')}
+          onDeleteStream={handleDeleteStream}
+          onOpenAddStreamModal={handleOpenStreamModal}
           eq={eq}
-          onUpdateEq={(patch) => setEq((prev) => ({ ...prev, ...patch }))}
+          onUpdateEq={handleUpdateEq}
           onApplyEqPreset={handleApplyEqPreset}
         />
 
@@ -1924,63 +2089,43 @@ export default function App() {
         subtitleTracks={subtitleTracks}
         activeSubtitleTrackId={activeSubtitleTrackId}
         onSelectAudioTrack={handleSelectAudioTrack}
-        onSelectSubtitleTrack={(id) => void handleSelectSubtitleTrack(id)}
-        onLoadSubtitleFile={() => void handleOpenSubtitleFile()}
+        onSelectSubtitleTrack={handleSelectSubtitleTrackSync}
+        onLoadSubtitleFile={handleOpenSubtitleFileSync}
         onTogglePlay={handleTogglePlay}
         onStop={handleStop}
         onPrevious={handlePrevious}
         onNext={handleNext}
         onSeek={handleSeek}
-        onVolumeChange={(v) => {
-          setVolume(v);
-          if (v > 0 && muted) setMuted(false);
-          triggerOsd('volume', 'Volume', `${Math.round(v * 100)}%`, (v / 2) * 100);
-        }}
-        onToggleMute={() =>
-          setMuted((m) => {
-            const next = !m;
-            triggerOsd('mute', next ? 'Muted' : 'Unmuted', undefined, next ? 0 : (volume / 2) * 100);
-            return next;
-          })
-        }
+        onVolumeChange={handleVolumeChange}
+        onToggleMute={handleToggleMute}
         onSetSpeed={handleSetSpeed}
         onCycleRepeat={handleCycleRepeat}
-        onToggleShuffle={() => setShuffle((s) => !s)}
+        onToggleShuffle={handleToggleShuffle}
         onCycleABLoop={handleCycleABLoop}
-        onToggleSubtitles={() => {
-          const next = !settings.subtitleStyle.enabled;
-          handleUpdateSubtitleStyle({ enabled: next });
-          triggerOsd('subtitle', 'Subtitles', next ? 'On' : 'Off');
-        }}
-        onOpenVideoFx={() => setActiveModal('videoFx')}
+        onToggleSubtitles={handleToggleSubtitles}
+        onOpenVideoFx={handleOpenVideoFxModal}
         onTogglePiP={handleTogglePiP}
         onToggleFullscreen={handleToggleFullscreen}
-        onToggleDrawer={() => setDrawerOpen((d) => !d)}
+        onToggleDrawer={handleToggleDrawer}
       />
 
       {/* Dialog Modals */}
       <Modals
         activeModal={activeModal}
-        onClose={() => setActiveModal(null)}
+        onClose={handleCloseModal}
         settings={settings}
-        onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
-        onResetSettings={() => {
-          setSettings(DEFAULT_SETTINGS);
-          showToast('Preferences reset to defaults');
-        }}
+        onUpdateSettings={handleUpdateSettings}
+        onResetSettings={handleResetSettings}
         displayProfile={displayProfile}
         videoFx={videoFx}
-        onUpdateVideoFx={(patch) => setVideoFx((prev) => ({ ...prev, ...patch }))}
-        onResetVideoFx={() => {
-          setVideoFx(DEFAULT_VIDEO_FX);
-          showToast('Video adjustments reset');
-        }}
+        onUpdateVideoFx={handleUpdateVideoFx}
+        onResetVideoFx={handleResetVideoFx}
         onConnectStream={handleConnectStreamFromModal}
-        onImportM3uFile={() => m3uInputRef.current?.click()}
+        onImportM3uFile={handleImportM3uFile}
         showBuildKit={showBuildKit}
         buildKitInfo={buildKitInfo}
         buildKitProgress={buildKitProgress}
-        onDownloadBuildKit={() => void handleDownloadBuildKit()}
+        onDownloadBuildKit={handleDownloadBuildKitSync}
       />
     </div>
   );

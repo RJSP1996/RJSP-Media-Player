@@ -1,4 +1,4 @@
-# RJSP Media Player — Windows Desktop Build Kit (v1.1)
+# RJSP Media Player — Windows Desktop Build Kit (v1.2)
 
 Made by: **(RJSP) Rodney Jan S. Parian**
 
@@ -9,7 +9,7 @@ Made by: **(RJSP) Rodney Jan S. Parian**
 - **3D Application Icon**: Generated master 3D modeled icon converted into rounded transparent PNGs (`16×16` to `256×256`) and a multi-resolution `build/icons/icon.ico` automatically embedded into the `.exe`, NSIS installer, Start Menu shortcut, Desktop shortcut, taskbar, and file associations.
 
 ## Version Management
-Both the program version and Build Kit version are stored in `version.json` (`1.1` / `1.1.0`).
+Both the program version and Build Kit version are stored in `version.json` (`1.2` / `1.2.0`).
 To bump **both** together for a new release:
 ```bash
 node scripts/bump-version.mjs 1.2
@@ -18,9 +18,9 @@ This synchronizes `version.json`, `package.json`, and `electron-builder.yml`.
 
 ## Building the Windows Installer (`.exe`)
 ### Option A — Self-Contained Offline Build Kit (Zero Extra Downloads)
-Extract the downloaded `RJSP-Media-Player-Build-Kit-v1.1-win64.zip` and double-click **`BUILD-INSTALLER.bat`** (or run `scripts\build-installer.bat`).
+Extract the downloaded `RJSP-Media-Player-Build-Kit-v1.2-win64.zip` and double-click **`BUILD-INSTALLER.bat`** (or run `scripts\build-installer.bat`).
 It uses the bundled Windows Electron runtime, DLLs, `ffmpeg.exe`, `ffprobe.exe`, `rcedit-x64.exe`, `build/icons/icon.ico`, `dist/`, and `tools/nsis/makensis.exe` to produce:
-`release\v1.1\RJSP-Media-Player-Setup-v1.1-x64.exe`
+`release\v1.2\RJSP-Media-Player-Setup-v1.2-x64.exe`
 
 During setup, the installer defaults to **`C:\Program Files\RJSP Media Player`** and provides setup checkboxes to:
 - **Create Desktop Shortcut**
@@ -40,7 +40,7 @@ npm install --no-save sharp electron electron-builder
 node scripts/generate-icons.mjs
 npx electron-builder --win nsis --x64 --config electron-builder.yml
 ```
-The installer is output to `release/v1.1/RJSP-Media-Player-Setup-v1.1-x64.exe`.
+The installer is output to `release/v1.2/RJSP-Media-Player-Setup-v1.2-x64.exe`.
 
 ## Notes on Formats
 - **Web Preview**: MP4, WebM, MOV, M4V, OGV, MP3, FLAC, WAV, OGG, Opus, AAC, M4A, HLS (`.m3u8`), M3U playlists, and SRT/VTT/ASS subtitles.

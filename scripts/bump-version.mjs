@@ -51,4 +51,35 @@ if (fs.existsSync(pkgPath)) {
   fs.writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`, 'utf8');
 }
 
+// Keep NSIS fallback defines aligned
+const nsiPath = path.join(root, 'scripts', 'installer.nsi');
+if (fs.existsSync(nsiPath)) {
+  let nsi = fs.readFileSync(nsiPath, 'utf8');
+  nsi = nsi.replace(/(!define APP_VERSION\s+")[\d.]+(")/m, `$1${semver}$2`);
+  nsi = nsi.replace(/(!define DISPLAY_VERSION\s+")[\d.]+(")/m, `$1${displayVersion}$2`);
+  fs.writeFileSync(nsiPath, nsi, 'utf8');
+}
+
+// Keep Windows batch builder fallback strings aligned
+const batPath = path.join(root, 'scripts', 'build-installer.bat');
+if (fs.existsSync(batPath)) {
+  let bat = fs.readFileSync(batPath, 'utf8');
+  bat = bat.replace(/(RJSP-Media-Player-Build-Kit-v)[\d.]+(-win64\.zip)/g, `$1${displayVersion}$2`);
+  bat = bat.replace(/(set "DISPLAY_VER=)[\d.]+(")/g, `$1${displayVersion}$2`);
+  bat = bat.replace(/(set "SEM_VER=)[\d.]+(")/g, `$1${semver}$2`);
+  fs.writeFileSync(batPath, bat, 'utf8');
+}
+
+// Keep BUILD_WINDOWS.md version references aligned
+const docPath = path.join(root, 'BUILD_WINDOWS.md');
+if (fs.existsSync(docPath)) {
+  let doc = fs.readFileSync(docPath, 'utf8');
+  doc = doc.replace(/Windows Desktop Build Kit \(v[\d.]+\)/g, `Windows Desktop Build Kit (v${displayVersion})`);
+  doc = doc.replace(/\(`[\d.]+` \/ `[\d.]+`\)/g, `(\`${displayVersion}\` / \`${semver}\`)`);
+  doc = doc.replace(/(RJSP-Media-Player-Build-Kit-v)[\d.]+(-win64\.zip)/g, `$1${displayVersion}$2`);
+  doc = doc.replace(/(release[\\/])v[\d.]+([\\/]RJSP-Media-Player-Setup-)v[\d.]+(-x64\.exe)/g, `$1v${displayVersion}$2v${displayVersion}$3`);
+  fs.writeFileSync(docPath, doc, 'utf8');
+}
+
 console.log(`Updated RJSP Media Player to Version ${displayVersion} (${semver}) and Build Kit v${displayVersion} (build #${manifest.buildNumber}).`);
+

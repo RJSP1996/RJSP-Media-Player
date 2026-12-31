@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { Minus, Square, Copy, X, Download, Pin, PinOff, PanelBottomClose } from 'lucide-react';
 import { APP_ICON_URL } from '../data/seed';
 import type { ActiveModal, DrawerTab } from '../types/media';
@@ -41,7 +41,7 @@ interface TitleBarProps {
   onToggleMute: () => void;
 }
 
-export function TitleBar({
+export const TitleBar = memo(function TitleBar({
   currentTitle,
   isMaximized,
   miniMode,
@@ -331,4 +331,4 @@ export function TitleBar({
       </div>
     </header>
   );
-}
+});

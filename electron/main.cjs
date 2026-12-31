@@ -55,8 +55,14 @@ protocol.registerSchemesAsPrivileged([
 let mainWindow = null;
 let savedNormalBoundsBeforeMini = null;
 let isMiniMode = false;
+let saveStateTimer = null;
+const distAssetCache = new Map();
 const ffmpegEngine = new FfmpegEngine();
 let pendingStartupFiles = process.argv.slice(1).filter((a) => !a.startsWith('-') && fs.existsSync(a));
+
+// Enable hardware rasterization & zero-copy video compositing for smooth low-CPU playback
+app.commandLine.appendSwitch('enable-gpu-rasterization');
+app.commandLine.appendSwitch('enable-zero-copy');
 
 function clampToWorkArea(bounds, workArea, minWidth = 860, minHeight = 560) {
   const effectiveMinW = Math.min(minWidth, workArea.width);
@@ -110,7 +116,11 @@ function getSafeInitialWindowState() {
   }
 }
 
-function saveWindowState() {
+function flushWindowState() {
+  if (saveStateTimer) {
+    clearTimeout(saveStateTimer);
+    saveStateTimer = null;
+  }
   if (!mainWindow || mainWindow.isDestroyed()) return;
   try {
     const isMaximized = mainWindow.isMaximized();
@@ -120,6 +130,14 @@ function saveWindowState() {
   } catch {
     // Non-fatal
   }
+}
+
+function scheduleSaveWindowState() {
+  if (saveStateTimer) clearTimeout(saveStateTimer);
+  saveStateTimer = setTimeout(() => {
+    saveStateTimer = null;
+    flushWindowState();
+  }, 250);
 }
 
 function ensureWindowOnScreen() {
@@ -187,22 +205,22 @@ function createWindow() {
 
   mainWindow.on('maximize', () => {
     mainWindow?.webContents.send('rjsp:maximized-change', true);
-    saveWindowState();
+    scheduleSaveWindowState();
   });
 
   mainWindow.on('unmaximize', () => {
     mainWindow?.webContents.send('rjsp:maximized-change', false);
-    saveWindowState();
+    scheduleSaveWindowState();
   });
 
   mainWindow.on('resize', () => {
-    if (!isMiniMode) saveWindowState();
+    if (!isMiniMode) scheduleSaveWindowState();
   });
   mainWindow.on('move', () => {
-    if (!isMiniMode) saveWindowState();
+    if (!isMiniMode) scheduleSaveWindowState();
   });
   mainWindow.on('close', () => {
-    if (!isMiniMode) saveWindowState();
+    if (!isMiniMode) flushWindowState();
   });
 
   mainWindow.on('closed', () => {
@@ -244,8 +262,8 @@ if (!gotLock) {
 app.whenReady().then(() => {
   app.setAppUserModelId('com.rjsp.mediaplayer');
 
-  // Serve built React UI identically to Web Preview via secure local protocol
-  protocol.handle('rjsp-app', (request) => {
+  // Serve built React UI identically to Web Preview via async cached custom protocol
+  protocol.handle('rjsp-app', async (request) => {
     const reqUrl = new URL(request.url);
     let pathname = decodeURIComponent(reqUrl.pathname);
     if (pathname === '/' || pathname === '') pathname = '/index.html';
@@ -255,13 +273,28 @@ app.whenReady().then(() => {
       return new Response('Forbidden', { status: 403 });
     }
 
-    const filePath = fs.existsSync(resolved) && fs.statSync(resolved).isFile()
-      ? resolved
-      : path.join(DIST_DIR, 'index.html');
+    const cached = distAssetCache.get(resolved);
+    if (cached) {
+      return new Response(cached.data, {
+        status: 200,
+        headers: { 'Content-Type': cached.contentType },
+      });
+    }
 
-    const ext = path.extname(filePath).toLowerCase();
+    let targetPath = resolved;
+    try {
+      const st = await fs.promises.stat(resolved);
+      if (!st.isFile()) targetPath = path.join(DIST_DIR, 'index.html');
+    } catch {
+      targetPath = path.join(DIST_DIR, 'index.html');
+    }
+
+    const ext = path.extname(targetPath).toLowerCase();
     const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-    const data = fs.readFileSync(filePath);
+    const data = await fs.promises.readFile(targetPath);
+    if (distAssetCache.size < 64) {
+      distAssetCache.set(resolved, { data, contentType });
+    }
     return new Response(data, {
       status: 200,
       headers: { 'Content-Type': contentType },

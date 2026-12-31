@@ -13,6 +13,7 @@ const { execFile, spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
+const os = require('node:os');
 const path = require('node:path');
 
 const NATIVE_HTML5_VIDEO_CODECS = new Set(['h264', 'vp8', 'vp9', 'av1', 'theora']);
@@ -86,6 +87,7 @@ class FfmpegEngine {
     this.port = 0;
     this.server = null;
     this.activeProcesses = new Set();
+    this.probeCache = new Map();
   }
 
   isAvailable() {
@@ -167,9 +169,29 @@ class FfmpegEngine {
     return `http://127.0.0.1:${port}/media?${params.toString()}`;
   }
 
+  getTranscodeThreadCount() {
+    const cpuCount = Array.isArray(os.cpus()) ? os.cpus().length : 4;
+    return Math.max(1, Math.min(6, Math.ceil(cpuCount * 0.65)));
+  }
+
   async probeMedia(rawSource) {
     const source = this.validateLocalOrStreamSource(rawSource);
     if (!source || !this.ffprobePath) return null;
+
+    let mtimeMs = 0;
+    const isRemote = /^(https?|rtsp|rtmp):\/\//i.test(source);
+    if (!isRemote) {
+      try {
+        mtimeMs = fs.statSync(source).mtimeMs;
+      } catch {
+        return null;
+      }
+    }
+
+    const cached = this.probeCache.get(source);
+    if (cached && cached.mtimeMs === mtimeMs && Date.now() - cached.cachedAt < 5 * 60 * 1000) {
+      return cached.result;
+    }
 
     return new Promise((resolve) => {
       execFile(
@@ -266,7 +288,7 @@ class FfmpegEngine {
               endTime: Number(ch.end_time) || 0,
             }));
 
-            resolve({
+            const result = {
               duration: Number(format.duration) || 0,
               width: typeof videoStream?.width === 'number' ? videoStream.width : undefined,
               height: typeof videoStream?.height === 'number' ? videoStream.height : undefined,
@@ -276,7 +298,14 @@ class FfmpegEngine {
               audioTracks,
               subtitleTracks,
               chapters,
-            });
+            };
+
+            if (this.probeCache.size >= 64) {
+              const firstKey = this.probeCache.keys().next().value;
+              if (firstKey) this.probeCache.delete(firstKey);
+            }
+            this.probeCache.set(source, { mtimeMs, cachedAt: Date.now(), result });
+            resolve(result);
           } catch {
             resolve(null);
           }
@@ -473,12 +502,18 @@ class FfmpegEngine {
           args.push('-c:v', 'copy');
         } else {
           args.push(
+            '-threads',
+            String(this.getTranscodeThreadCount()),
             '-c:v',
             'libx264',
             '-preset',
             'ultrafast',
             '-tune',
             'zerolatency',
+            '-maxrate',
+            '6M',
+            '-bufsize',
+            '4M',
             '-pix_fmt',
             'yuv420p'
           );
@@ -527,6 +562,8 @@ class FfmpegEngine {
         }
       };
 
+      proc.stdout.on('error', cleanup);
+      res.on('error', cleanup);
       req.on('close', cleanup);
       res.on('close', cleanup);
       proc.on('exit', () => {

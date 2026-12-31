@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import { FolderOpen, Globe, AlertCircle, Upload, Download } from 'lucide-react';
 import { APP_ICON_URL } from '../data/seed';
 import { StageOsd } from './StageOsd';
@@ -44,7 +44,7 @@ interface PlayerStageProps {
   onDownloadBuildKit: () => void;
 }
 
-export function PlayerStage({
+export const PlayerStage = memo(function PlayerStage({
   videoRef,
   analyserRef,
   activeItem,
@@ -72,7 +72,7 @@ export function PlayerStage({
 }: PlayerStageProps) {
   const visualizerRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Lightweight audio frequency visualizer (pauses automatically when not playing)
+  // Lightweight 30fps audio frequency visualizer (pauses automatically when paused or tab hidden)
   useEffect(() => {
     const canvas = visualizerRef.current;
     if (!canvas || activeItem?.kind !== 'audio' || !showVisualizer || lightweightMode) {
@@ -83,9 +83,22 @@ export function PlayerStage({
     if (!ctx) return;
 
     let rafId = 0;
+    let lastFrameAt = 0;
     const freqData = new Uint8Array(48);
+    const barCount = 36;
+    const gap = 5;
+    const accent =
+      getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#d98a42';
 
-    const draw = () => {
+    const draw = (now = performance.now()) => {
+      if (isPlaying && !document.hidden) {
+        rafId = requestAnimationFrame(draw);
+        if (lastFrameAt > 0 && now - lastFrameAt < 32) {
+          return;
+        }
+        lastFrameAt = now;
+      }
+
       const w = canvas.width;
       const h = canvas.height;
       ctx.clearRect(0, 0, w, h);
@@ -102,11 +115,7 @@ export function PlayerStage({
         }
       }
 
-      const barCount = 36;
-      const gap = 5;
       const barWidth = (w - gap * (barCount - 1)) / barCount;
-      const accent =
-        getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#d98a42';
 
       for (let i = 0; i < barCount; i++) {
         const ratio =
@@ -120,18 +129,37 @@ export function PlayerStage({
         ctx.roundRect(x, y, barWidth, barH, 2);
         ctx.fill();
       }
+    };
 
-      if (isPlaying) {
-        rafId = requestAnimationFrame(draw);
+    const onVisibilityChange = () => {
+      cancelAnimationFrame(rafId);
+      if (!document.hidden) {
+        lastFrameAt = 0;
+        draw();
       }
     };
 
+    document.addEventListener('visibilitychange', onVisibilityChange);
     draw();
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [activeItem?.kind, isPlaying, showVisualizer, lightweightMode, analyserRef]);
 
-  const filterCss = `brightness(${videoFx.brightness}) contrast(${videoFx.contrast}) saturate(${videoFx.saturation}) hue-rotate(${videoFx.hue}deg)`;
-  const transformCss = `scaleX(${videoFx.mirrorX ? -1 : 1}) scaleY(${videoFx.flipY ? -1 : 1})`;
+  const hasFilter =
+    videoFx.brightness !== 1 ||
+    videoFx.contrast !== 1 ||
+    videoFx.saturation !== 1 ||
+    videoFx.hue !== 0;
+  const hasTransform = videoFx.mirrorX || videoFx.flipY;
+
+  const filterCss = hasFilter
+    ? `brightness(${videoFx.brightness}) contrast(${videoFx.contrast}) saturate(${videoFx.saturation}) hue-rotate(${videoFx.hue}deg)`
+    : undefined;
+  const transformCss = hasTransform
+    ? `scaleX(${videoFx.mirrorX ? -1 : 1}) scaleY(${videoFx.flipY ? -1 : 1})`
+    : undefined;
 
   const aspectClass =
     videoFx.aspectRatio === '16:9'
@@ -161,10 +189,10 @@ export function PlayerStage({
         playsInline
         crossOrigin={useCors ? 'anonymous' : undefined}
         onClick={onTogglePlay}
-        style={{ filter: filterCss, transform: transformCss }}
+        style={hasFilter || hasTransform ? { filter: filterCss, transform: transformCss } : undefined}
         className={
           isVideo
-            ? `${aspectClass} ${objectFitClass} cursor-pointer bg-[#121315] transition-transform duration-150`
+            ? `${aspectClass} ${objectFitClass} cursor-pointer bg-[#121315]`
             : 'sr-only'
         }
       />
@@ -336,4 +364,4 @@ export function PlayerStage({
       )}
     </div>
   );
-}
+});

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { X, RotateCcw, Globe, Monitor, Download } from 'lucide-react';
 import { APP_ICON_URL, ACCENT_THEMES, KEYBOARD_SHORTCUTS, SUPPORTED_FORMATS } from '../data/seed';
 import { APP_VERSION_INFO } from '../config/version';
@@ -84,7 +84,7 @@ function ModalFrame({
   );
 }
 
-export function Modals({
+export const Modals = memo(function Modals({
   activeModal,
   onClose,
   settings,
@@ -644,4 +644,4 @@ export function Modals({
       </div>
     </ModalFrame>
   );
-}
+});
