@@ -70,6 +70,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   accent: 'amber',
   lightweightMode: false,
   rememberPosition: true,
+  autoCollapseDrawer: true,
   autoHideControls: false,
   hardwareAcceleration: true,
   showVisualizer: true,

@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
   isElectron: true,
@@ -24,6 +24,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getAppVersion: () => ipcRenderer.invoke('rjsp:get-version'),
   getFfmpegStatus: () => ipcRenderer.invoke('rjsp:ffmpeg-status'),
   probeMedia: (source) => ipcRenderer.invoke('rjsp:probe-media', source),
+  getDirectMediaUrl: (source) => ipcRenderer.invoke('rjsp:get-direct-media-url', source),
   getRemuxStreamUrl: (opts) => ipcRenderer.invoke('rjsp:get-remux-url', opts),
   extractSubtitleTrack: (opts) => ipcRenderer.invoke('rjsp:extract-subtitle', opts),
+  getPathForFile: (file) => {
+    try {
+      return webUtils && typeof webUtils.getPathForFile === 'function'
+        ? webUtils.getPathForFile(file) || null
+        : null;
+    } catch {
+      return null;
+    }
+  },
 });

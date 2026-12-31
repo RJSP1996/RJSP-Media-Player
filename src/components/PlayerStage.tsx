@@ -31,11 +31,13 @@ interface PlayerStageProps {
   showVisualizer: boolean;
   lightweightMode: boolean;
   miniMode: boolean;
+  useCors: boolean;
   stageOsd: StageOsdState | null;
   showBuildKit: boolean;
   buildKitInfo: BuildKitSummary | null;
   buildKitProgress: number | null;
   onTogglePlay: () => void;
+  onStageInteract: () => void;
   onOpenLocalFiles: () => void;
   onOpenStreamModal: () => void;
   onToggleFullscreen: () => void;
@@ -56,11 +58,13 @@ export function PlayerStage({
   showVisualizer,
   lightweightMode,
   miniMode,
+  useCors,
   stageOsd,
   showBuildKit,
   buildKitInfo,
   buildKitProgress,
   onTogglePlay,
+  onStageInteract,
   onOpenLocalFiles,
   onOpenStreamModal,
   onToggleFullscreen,
@@ -147,13 +151,15 @@ export function PlayerStage({
     <div
       data-testid="player-stage"
       className="relative flex flex-1 min-h-0 min-w-0 items-center justify-center overflow-hidden bg-[#121315]"
+      onMouseDown={onStageInteract}
       onDoubleClick={onToggleFullscreen}
     >
       {/* Real HTML5 video element (also drives audio playback when kind === 'audio') */}
       <video
+        key={useCors ? 'cors' : 'nocors'}
         ref={videoRef}
         playsInline
-        crossOrigin="anonymous"
+        crossOrigin={useCors ? 'anonymous' : undefined}
         onClick={onTogglePlay}
         style={{ filter: filterCss, transform: transformCss }}
         className={

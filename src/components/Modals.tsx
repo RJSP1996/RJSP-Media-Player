@@ -487,6 +487,11 @@ export function Modals({
                 label: 'Remember Queue & Settings',
                 desc: 'Automatically saves preferences, bookmarks, and EQ locally.',
               },
+              {
+                key: 'autoCollapseDrawer' as const,
+                label: 'Auto-Collapse Right Panel',
+                desc: 'Automatically collapses the side panel during playback or when clicking the stage.',
+              },
             ].map((item) => (
               <label
                 key={item.key}

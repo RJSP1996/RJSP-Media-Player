@@ -346,3 +346,31 @@ export function sanitizePersistedQueue(raw: unknown): MediaItem[] {
     return true;
   });
 }
+
+/**
+ * Determine whether HTML5 <video> should request crossOrigin="anonymous"
+ * (required for Web Audio EQ/visualizer on loopback/blob/same-origin sources,
+ * but omitted on arbitrary third-party HTTP streams that lack CORS headers).
+ */
+export function shouldUseCorsForSource(
+  rawUrl: string,
+  hasNativePath = false,
+  currentOrigin = ''
+): boolean {
+  if (hasNativePath) return true;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /^(blob:|data:|file:)/i.test(trimmed)) return true;
+  try {
+    const parsed = new URL(trimmed, currentOrigin || 'http://localhost');
+    if (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') {
+      return true;
+    }
+    if (currentOrigin && parsed.origin === currentOrigin) {
+      return true;
+    }
+  } catch {
+    // Non-URL path falls back to non-CORS
+  }
+  return false;
+}
+

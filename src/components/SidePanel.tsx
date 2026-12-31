@@ -37,6 +37,7 @@ interface SidePanelProps {
   activeTab: DrawerTab;
   onTabChange: (tab: DrawerTab) => void;
   onClose: () => void;
+  onPointerInsideChange?: (inside: boolean) => void;
 
   // Queue
   queue: MediaItem[];
@@ -90,6 +91,7 @@ export function SidePanel({
   activeTab,
   onTabChange,
   onClose,
+  onPointerInsideChange,
   queue,
   activeId,
   resumeMap,
@@ -159,6 +161,8 @@ export function SidePanel({
   return (
     <aside
       aria-label="Media workspace panel"
+      onMouseEnter={() => onPointerInsideChange?.(true)}
+      onMouseLeave={() => onPointerInsideChange?.(false)}
       style={{ width: isOverlay ? 'min(360px, 100vw)' : `${widthPx}px` }}
       className={`${
         isOverlay

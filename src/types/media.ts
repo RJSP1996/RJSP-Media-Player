@@ -136,6 +136,7 @@ export interface AppSettings {
   accent: AccentId;
   lightweightMode: boolean;
   rememberPosition: boolean;
+  autoCollapseDrawer: boolean;
   autoHideControls: boolean;
   hardwareAcceleration: boolean;
   showVisualizer: boolean;
@@ -160,6 +161,7 @@ export interface ElectronAPI {
   getAppVersion: () => Promise<string>;
   getFfmpegStatus: () => Promise<{ available: boolean; port: number }>;
   probeMedia: (source: string) => Promise<MediaProbeResult | null>;
+  getDirectMediaUrl?: (source: string) => Promise<string | null>;
   getRemuxStreamUrl: (opts: {
     source: string;
     startSeconds?: number;
@@ -170,6 +172,7 @@ export interface ElectronAPI {
     source: string;
     subtitleStreamIndex: number;
   }) => Promise<string | null>;
+  getPathForFile?: (file: File) => string | null;
 }
 
 declare global {

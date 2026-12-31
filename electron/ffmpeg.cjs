@@ -1,11 +1,12 @@
 /**
- * RJSP Media Player — Embedded FFmpeg / FFprobe Remux & Stream Server
+ * RJSP Media Player — Embedded FFmpeg / FFprobe Remux & Local Media Server
  * Made by: (RJSP) Rodney Jan S. Parian
  *
- * Probes MKV/AVI/FLV/WMV/TS/AC3/DTS/RTSP sources, discovers multi-track
- * audio, embedded subtitles, and chapter markers, and serves zero-copy or
- * ultrafast fragmented MP4 / WAV streams to Electron's HTML5 <video> element
- * over a token-authenticated localhost loopback server.
+ * Serves:
+ *  1) Direct HTTP Byte-Range streams (/media) for local HTML5-compatible files
+ *     with Access-Control-Allow-Origin: * (required when UI runs on rjsp-app://).
+ *  2) Live FFmpeg remuxed/transcoded fragmented MP4 streams (/stream) for
+ *     MKV, AVI, FLV, WMV, TS, HEVC, AC3, DTS, multi-track audio, and RTSP/RTMP.
  */
 
 const { execFile, spawn } = require('node:child_process');
@@ -15,8 +16,52 @@ const http = require('node:http');
 const path = require('node:path');
 
 const NATIVE_HTML5_VIDEO_CODECS = new Set(['h264', 'vp8', 'vp9', 'av1', 'theora']);
-const NATIVE_HTML5_AUDIO_CODECS = new Set(['aac', 'mp3', 'opus', 'vorbis', 'flac', 'pcm_s16le', 'pcm_f32le']);
-const NATIVE_HTML5_CONTAINERS = new Set(['mp4', 'm4v', 'webm', 'mp3', 'wav', 'ogg', 'oga', 'opus', 'm4a', 'aac', 'flac']);
+const NATIVE_HTML5_AUDIO_CODECS = new Set([
+  'aac',
+  'mp3',
+  'opus',
+  'vorbis',
+  'flac',
+  'pcm_s16le',
+  'pcm_u8',
+  'pcm_f32le',
+]);
+const NATIVE_HTML5_CONTAINERS = new Set([
+  'mp4',
+  'm4v',
+  'webm',
+  'mp3',
+  'wav',
+  'ogg',
+  'oga',
+  'opus',
+  'm4a',
+  'aac',
+  'flac',
+]);
+
+const MEDIA_MIME_TYPES = {
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.ogv': 'video/ogg',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+  '.oga': 'audio/ogg',
+  '.opus': 'audio/opus',
+  '.flac': 'audio/flac',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+};
+
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+  'Access-Control-Allow-Headers': 'Range, Content-Type',
+  'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges',
+};
 
 function resolveBinary(name) {
   const exeName = process.platform === 'win32' ? `${name}.exe` : name;
@@ -48,7 +93,6 @@ class FfmpegEngine {
   }
 
   async ensureServer() {
-    if (!this.isAvailable()) return 0;
     if (this.server && this.port > 0) return this.port;
 
     await new Promise((resolve, reject) => {
@@ -104,6 +148,25 @@ class FfmpegEngine {
     return fs.existsSync(trimmed) ? trimmed : null;
   }
 
+  validateLocalFile(source) {
+    const resolved = this.validateLocalOrStreamSource(source);
+    if (!resolved || /^(https?|rtsp|rtmp):\/\//i.test(resolved)) return null;
+    return fs.existsSync(resolved) && fs.statSync(resolved).isFile() ? resolved : null;
+  }
+
+  async getDirectMediaUrl(rawSource) {
+    const filePath = this.validateLocalFile(rawSource);
+    if (!filePath) return null;
+    const port = await this.ensureServer();
+    if (!port) return null;
+
+    const params = new URLSearchParams({
+      token: this.secret,
+      src: filePath,
+    });
+    return `http://127.0.0.1:${port}/media?${params.toString()}`;
+  }
+
   async probeMedia(rawSource) {
     const source = this.validateLocalOrStreamSource(rawSource);
     if (!source || !this.ffprobePath) return null;
@@ -133,7 +196,9 @@ class FfmpegEngine {
             const chaptersRaw = Array.isArray(parsed.chapters) ? parsed.chapters : [];
             const format = parsed.format || {};
 
-            const videoStream = streams.find((s) => s.codec_type === 'video' && s.disposition?.attached_pic !== 1);
+            const videoStream = streams.find(
+              (s) => s.codec_type === 'video' && s.disposition?.attached_pic !== 1
+            );
             const audioStreams = streams.filter((s) => s.codec_type === 'audio');
             const subStreams = streams.filter((s) => s.codec_type === 'subtitle');
 
@@ -150,11 +215,12 @@ class FfmpegEngine {
               isRemoteStream || (ext !== '' && !NATIVE_HTML5_CONTAINERS.has(ext));
 
             const needsRemux =
-              isRemoteStream ||
-              videoNeedsTranscode ||
-              audioNeedsTranscode ||
-              containerNeedsRemux ||
-              audioStreams.length > 1;
+              Boolean(this.ffmpegPath) &&
+              (isRemoteStream ||
+                videoNeedsTranscode ||
+                audioNeedsTranscode ||
+                containerNeedsRemux ||
+                audioStreams.length > 1);
 
             const audioTracks = audioStreams.map((s, idx) => {
               const lang = s.tags?.language ? String(s.tags.language).toUpperCase() : '';
@@ -220,6 +286,7 @@ class FfmpegEngine {
   }
 
   async getRemuxUrl(opts) {
+    if (!this.ffmpegPath) return null;
     const port = await this.ensureServer();
     if (!port) return null;
     const source = this.validateLocalOrStreamSource(opts.source);
@@ -257,18 +324,100 @@ class FfmpegEngine {
     });
   }
 
+  handleDirectMedia(req, res, reqUrl) {
+    const filePath = this.validateLocalFile(reqUrl.searchParams.get('src') || '');
+    if (!filePath) {
+      res.writeHead(404, CORS_HEADERS);
+      res.end('File not found');
+      return;
+    }
+
+    const stat = fs.statSync(filePath);
+    const totalSize = stat.size;
+    const ext = path.extname(filePath).toLowerCase();
+    const contentType = MEDIA_MIME_TYPES[ext] || 'application/octet-stream';
+    const rangeHeader = req.headers.range;
+
+    if (rangeHeader && /^bytes=\d*-\d*$/.test(rangeHeader)) {
+      const [startStr, endStr] = rangeHeader.replace('bytes=', '').split('-');
+      const start = startStr ? Number(startStr) : 0;
+      const end = endStr ? Math.min(Number(endStr), totalSize - 1) : totalSize - 1;
+      if (Number.isNaN(start) || Number.isNaN(end) || start > end || end >= totalSize) {
+        res.writeHead(416, {
+          ...CORS_HEADERS,
+          'Content-Range': `bytes */${totalSize}`,
+        });
+        res.end();
+        return;
+      }
+
+      res.writeHead(206, {
+        ...CORS_HEADERS,
+        'Content-Type': contentType,
+        'Accept-Ranges': 'bytes',
+        'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+        'Content-Length': String(end - start + 1),
+        'Cache-Control': 'no-store',
+      });
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
+      }
+      const stream = fs.createReadStream(filePath, { start, end });
+      stream.on('error', () => {
+        if (!res.writableEnded) res.end();
+      });
+      stream.pipe(res);
+      return;
+    }
+
+    res.writeHead(200, {
+      ...CORS_HEADERS,
+      'Content-Type': contentType,
+      'Accept-Ranges': 'bytes',
+      'Content-Length': String(totalSize),
+      'Cache-Control': 'no-store',
+    });
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    const stream = fs.createReadStream(filePath);
+    stream.on('error', () => {
+      if (!res.writableEnded) res.end();
+    });
+    stream.pipe(res);
+  }
+
   async handleRequest(req, res) {
     try {
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, CORS_HEADERS);
+        res.end();
+        return;
+      }
+
       const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
-      if (reqUrl.pathname !== '/stream' || reqUrl.searchParams.get('token') !== this.secret) {
-        res.writeHead(403);
+      if (reqUrl.searchParams.get('token') !== this.secret) {
+        res.writeHead(403, CORS_HEADERS);
         res.end('Forbidden');
+        return;
+      }
+
+      if (reqUrl.pathname === '/media') {
+        this.handleDirectMedia(req, res, reqUrl);
+        return;
+      }
+
+      if (reqUrl.pathname !== '/stream') {
+        res.writeHead(404, CORS_HEADERS);
+        res.end('Not found');
         return;
       }
 
       const source = this.validateLocalOrStreamSource(reqUrl.searchParams.get('src') || '');
       if (!source || !this.ffmpegPath) {
-        res.writeHead(404);
+        res.writeHead(404, CORS_HEADERS);
         res.end('Source not found');
         return;
       }
@@ -294,8 +443,20 @@ class FfmpegEngine {
         } else {
           args.push('-map', '0:a:0?');
         }
-        args.push('-vn', '-c:a', 'aac', '-b:a', '256k', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1');
+        args.push(
+          '-vn',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '256k',
+          '-movflags',
+          'frag_keyframe+empty_moov+default_base_moof',
+          '-f',
+          'mp4',
+          'pipe:1'
+        );
         res.writeHead(200, {
+          ...CORS_HEADERS,
           'Content-Type': 'audio/mp4',
           'Cache-Control': 'no-store',
         });
@@ -311,7 +472,16 @@ class FfmpegEngine {
         if (canCopyVideo) {
           args.push('-c:v', 'copy');
         } else {
-          args.push('-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p');
+          args.push(
+            '-c:v',
+            'libx264',
+            '-preset',
+            'ultrafast',
+            '-tune',
+            'zerolatency',
+            '-pix_fmt',
+            'yuv420p'
+          );
         }
 
         const canCopyAudio = probe.audioCodec === 'aac';
@@ -330,9 +500,15 @@ class FfmpegEngine {
         );
 
         res.writeHead(200, {
+          ...CORS_HEADERS,
           'Content-Type': 'video/mp4',
           'Cache-Control': 'no-store',
         });
+      }
+
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
       }
 
       const proc = spawn(this.ffmpegPath, args, { windowsHide: true });
@@ -359,11 +535,11 @@ class FfmpegEngine {
       });
       proc.on('error', () => {
         cleanup();
-        if (!res.headersSent) res.writeHead(500);
+        if (!res.headersSent) res.writeHead(500, CORS_HEADERS);
         if (!res.writableEnded) res.end();
       });
     } catch {
-      if (!res.headersSent) res.writeHead(500);
+      if (!res.headersSent) res.writeHead(500, CORS_HEADERS);
       if (!res.writableEnded) res.end();
     }
   }

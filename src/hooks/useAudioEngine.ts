@@ -26,6 +26,13 @@ export function useAudioEngine({ mediaRef, eq, volume, muted }: AudioEngineOptio
   const analyserRef = useRef<AnalyserNode | null>(null);
   const attachedElRef = useRef<HTMLVideoElement | null>(null);
 
+  const latestEqRef = useRef(eq);
+  latestEqRef.current = eq;
+  const latestVolumeRef = useRef(volume);
+  latestVolumeRef.current = volume;
+  const latestMutedRef = useRef(muted);
+  latestMutedRef.current = muted;
+
   const ensureContext = useCallback(() => {
     if (ctxRef.current) {
       if (ctxRef.current.state === 'suspended') {
@@ -74,61 +81,116 @@ export function useAudioEngine({ mediaRef, eq, volume, muted }: AudioEngineOptio
     return ctx;
   }, []);
 
-  const attachMediaElement = useCallback(() => {
+  const syncGainAndEq = useCallback(() => {
+    const ctx = ctxRef.current;
     const el = mediaRef.current;
-    if (!el || attachedElRef.current === el) return;
-    const ctx = ensureContext();
-    if (!ctx || !preampRef.current) return;
-
-    try {
-      const src = ctx.createMediaElementSource(el);
-      src.connect(preampRef.current);
-      sourceRef.current = src;
-      attachedElRef.current = el;
-    } catch {
-      // Cross-origin streams without CORS headers fall back gracefully to native volume
-    }
-  }, [ensureContext, mediaRef]);
-
-  useEffect(() => {
     const preamp = preampRef.current;
     const filters = filtersRef.current;
     const panner = pannerRef.current;
-    const ctx = ctxRef.current;
-    if (!preamp || !panner || !ctx) return;
-
-    const now = ctx.currentTime;
-    const preampLinear = eq.enabled ? Math.pow(10, eq.preamp / 20) : 1;
-    preamp.gain.setTargetAtTime(preampLinear, now, 0.03);
-
-    filters.forEach((f, idx) => {
-      const targetDb = eq.enabled ? (eq.bands[idx] ?? 0) : 0;
-      f.gain.setTargetAtTime(targetDb, now, 0.03);
-    });
-
-    panner.pan.setTargetAtTime(eq.stereoPan, now, 0.03);
-  }, [eq]);
-
-  useEffect(() => {
-    const el = mediaRef.current;
     const boostGain = boostGainRef.current;
-    const ctx = ctxRef.current;
+    const curEq = latestEqRef.current;
+    const curVol = latestVolumeRef.current;
+    const curMuted = latestMutedRef.current;
+
+    if (ctx && preamp && panner) {
+      const now = ctx.currentTime;
+      const preampLinear = curEq.enabled ? Math.pow(10, curEq.preamp / 20) : 1;
+      preamp.gain.setTargetAtTime(preampLinear, now, 0.02);
+      filters.forEach((f, idx) => {
+        const targetDb = curEq.enabled ? (curEq.bands[idx] ?? 0) : 0;
+        f.gain.setTargetAtTime(targetDb, now, 0.02);
+      });
+      panner.pan.setTargetAtTime(curEq.stereoPan, now, 0.02);
+    }
 
     if (el) {
       if (attachedElRef.current === el && boostGain && ctx) {
         el.volume = 1;
-        el.muted = muted;
-        boostGain.gain.setTargetAtTime(muted ? 0 : volume, ctx.currentTime, 0.02);
+        el.muted = curMuted;
+        boostGain.gain.setTargetAtTime(curMuted ? 0 : curVol, ctx.currentTime, 0.02);
       } else {
-        el.volume = muted ? 0 : Math.min(1, volume);
-        el.muted = muted;
+        el.volume = curMuted ? 0 : Math.min(1, curVol);
+        el.muted = curMuted;
       }
     }
-  }, [volume, muted, mediaRef]);
+  }, [mediaRef]);
+
+  const attachMediaElement = useCallback(
+    (allowWebAudio = true) => {
+      const el = mediaRef.current;
+      if (!el) return;
+
+      if (!allowWebAudio) {
+        if (attachedElRef.current === el) {
+          try {
+            sourceRef.current?.disconnect();
+          } catch {
+            // Ignore
+          }
+          sourceRef.current = null;
+          attachedElRef.current = null;
+        }
+        syncGainAndEq();
+        return;
+      }
+
+      if (attachedElRef.current === el) {
+        syncGainAndEq();
+        return;
+      }
+
+      if (attachedElRef.current && attachedElRef.current !== el) {
+        try {
+          sourceRef.current?.disconnect();
+        } catch {
+          // Ignore
+        }
+        sourceRef.current = null;
+        attachedElRef.current = null;
+      }
+
+      const ctx = ensureContext();
+      if (!ctx || !preampRef.current) return;
+
+      try {
+        const src = ctx.createMediaElementSource(el);
+        src.connect(preampRef.current);
+        sourceRef.current = src;
+        attachedElRef.current = el;
+      } catch {
+        // Already bound or cross-origin without CORS — fall back gracefully to native volume
+      }
+      syncGainAndEq();
+    },
+    [ensureContext, mediaRef, syncGainAndEq]
+  );
+
+  useEffect(() => {
+    syncGainAndEq();
+  }, [eq, volume, muted, syncGainAndEq]);
+
+  // Resume Web Audio cleanly on user interaction so playback never stays silenced
+  useEffect(() => {
+    const resumeIfSuspended = () => {
+      if (ctxRef.current?.state === 'suspended') {
+        void ctxRef.current.resume().catch(() => undefined);
+      }
+    };
+    window.addEventListener('pointerdown', resumeIfSuspended, { passive: true });
+    window.addEventListener('keydown', resumeIfSuspended, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', resumeIfSuspended);
+      window.removeEventListener('keydown', resumeIfSuspended);
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
-      sourceRef.current?.disconnect();
+      try {
+        sourceRef.current?.disconnect();
+      } catch {
+        // Ignore
+      }
       ctxRef.current?.close().catch(() => undefined);
     };
   }, []);

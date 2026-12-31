@@ -31,6 +31,7 @@ import {
   parseM3uPlaylist,
   reorderQueue,
   shouldLoopAB,
+  shouldUseCorsForSource,
   SUBTITLE_EXTENSIONS,
 } from './utils/playlist';
 import {
@@ -156,6 +157,8 @@ export default function App() {
   const resumedItemIdRef = useRef<string | null>(null);
   const lastResumeWriteRef = useRef<number>(0);
   const isPlayingRef = useRef<boolean>(false);
+  const panelHoverRef = useRef<boolean>(false);
+  const autoCollapseTimerRef = useRef<number>(0);
 
   // Persisted settings & bookmarks
   const [settings, setSettings] = useState<AppSettings>(() => {
@@ -223,9 +226,7 @@ export default function App() {
   const [videoFx, setVideoFx] = useState<VideoEffects>(DEFAULT_VIDEO_FX);
   const [buildKitInfo, setBuildKitInfo] = useState<BuildKitInfoResponse | null>(null);
   const [buildKitProgress, setBuildKitProgress] = useState<number | null>(null);
-  const [drawerOpen, setDrawerOpen] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
-  );
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('queue');
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -240,6 +241,15 @@ export default function App() {
     () => queue.find((item) => item.id === activeId) ?? null,
     [queue, activeId]
   );
+
+  const shouldUseCors = useMemo(() => {
+    if (!activeItem) return true;
+    return shouldUseCorsForSource(
+      activeItem.url,
+      Boolean(activeItem.nativePath),
+      typeof window !== 'undefined' ? window.location.origin : ''
+    );
+  }, [activeItem?.url, activeItem?.nativePath]);
 
   const activeCue = useMemo(
     () => findActiveCue(subtitles, currentTime, subtitleOffsetMs),
@@ -310,7 +320,7 @@ export default function App() {
     }
   }, [eq]);
 
-  // Auto-collapse drawer when window shrinks into compact mode
+  // Auto-collapse drawer when window shrinks or after idle playback
   useEffect(() => {
     if (displayProfile.autoOverlayDrawer && drawerOpen) {
       setDrawerOpen(false);
@@ -318,6 +328,51 @@ export default function App() {
     // Only run when crossing compact breakpoint
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [displayProfile.autoOverlayDrawer]);
+
+  const schedulePanelAutoCollapse = useCallback(() => {
+    window.clearTimeout(autoCollapseTimerRef.current);
+    if (!settings.autoCollapseDrawer || !drawerOpen || !isPlaying || panelHoverRef.current) {
+      return;
+    }
+    autoCollapseTimerRef.current = window.setTimeout(() => {
+      if (panelHoverRef.current) return;
+      const activeEl = document.activeElement as HTMLElement | null;
+      const panelEl = document.querySelector('[aria-label="Media workspace panel"]');
+      if (
+        activeEl &&
+        panelEl &&
+        panelEl.contains(activeEl) &&
+        (activeEl.tagName === 'INPUT' ||
+          activeEl.tagName === 'TEXTAREA' ||
+          activeEl.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      setDrawerOpen(false);
+    }, 3500);
+  }, [settings.autoCollapseDrawer, drawerOpen, isPlaying]);
+
+  useEffect(() => {
+    if (!drawerOpen) {
+      panelHoverRef.current = false;
+      window.clearTimeout(autoCollapseTimerRef.current);
+      return;
+    }
+    schedulePanelAutoCollapse();
+    return () => window.clearTimeout(autoCollapseTimerRef.current);
+  }, [drawerOpen, schedulePanelAutoCollapse]);
+
+  const handlePanelPointerChange = useCallback(
+    (inside: boolean) => {
+      panelHoverRef.current = inside;
+      if (inside) {
+        window.clearTimeout(autoCollapseTimerRef.current);
+      } else {
+        schedulePanelAutoCollapse();
+      }
+    },
+    [schedulePanelAutoCollapse]
+  );
 
   const recordResumePosition = useCallback(
     (item: MediaItem | null, posSeconds: number, durSeconds: number) => {
@@ -352,13 +407,16 @@ export default function App() {
       setQueue((prev) => [...prev, ...items]);
       setActiveId(items[0].id);
       setIsPlaying(true);
+      if (settings.autoCollapseDrawer) {
+        setDrawerOpen(false);
+      }
       showToast(`Opened ${items.length} file${items.length > 1 ? 's' : ''}`);
     });
     return () => {
       unsubMax();
       unsubOpen();
     };
-  }, [showToast]);
+  }, [showToast, settings.autoCollapseDrawer]);
 
   // Fetch Build Kit ZIP status & size ONLY in Web Preview version
   useEffect(() => {
@@ -384,7 +442,33 @@ export default function App() {
     muted,
   });
 
-  // Load real media (local file, FFmpeg remux stream in Electron, or HLS .m3u8) into HTML5 <video>
+  const playVideoSafely = useCallback(
+    (video: HTMLVideoElement, allowWebAudio: boolean) => {
+      if (allowWebAudio) {
+        ensureContext();
+      }
+      const p = video.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch((err: unknown) => {
+          const errName =
+            err && typeof err === 'object' && 'name' in err
+              ? String((err as { name?: string }).name)
+              : '';
+          if (errName === 'AbortError') return;
+          if (errName === 'NotAllowedError') {
+            setIsPlaying(false);
+            return;
+          }
+          if (video.error) {
+            setIsPlaying(false);
+          }
+        });
+      }
+    },
+    [ensureContext]
+  );
+
+  // Load real media (local file, Electron HTTP loopback/FFmpeg remux stream, or HLS .m3u8) into HTML5 <video>
   useEffect(() => {
     const video = videoRef.current;
     if (hlsRef.current) {
@@ -435,12 +519,12 @@ export default function App() {
 
     setDuration(activeItem.duration || 0);
     setIsBuffering(true);
-    attachMediaElement();
+    attachMediaElement(shouldUseCors);
 
-    const loadDirectSource = () => {
+    const loadDirectSource = (sourceUrl: string) => {
       if (loadSeq !== loadSeqRef.current) return;
       const isHls =
-        getExtension(activeItem.url) === 'm3u8' || /m3u8/i.test(activeItem.url);
+        getExtension(sourceUrl) === 'm3u8' || /m3u8/i.test(sourceUrl);
 
       if (isHls && Hls.isSupported()) {
         const hls = new Hls({
@@ -448,14 +532,14 @@ export default function App() {
           lowLatencyMode: false,
         });
         hlsRef.current = hls;
-        hls.loadSource(activeItem.url);
+        hls.loadSource(sourceUrl);
         hls.attachMedia(video);
 
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           if (loadSeq !== loadSeqRef.current) return;
           setIsBuffering(false);
           if (isPlayingRef.current) {
-            video.play().catch(() => setIsPlaying(false));
+            playVideoSafely(video, shouldUseCors);
           }
         });
 
@@ -496,12 +580,38 @@ export default function App() {
           }
         });
       } else {
-        video.src = activeItem.url;
+        video.src = sourceUrl;
         video.load();
+        if (isPlayingRef.current) {
+          playVideoSafely(video, shouldUseCors);
+        }
       }
     };
 
     const api = window.electronAPI;
+    const resolveAndLoadDirect = async () => {
+      if (loadSeq !== loadSeqRef.current) return;
+      const isLocalNative =
+        Boolean(activeItem.nativePath) || /^file:\/\//i.test(activeItem.url);
+      if (api?.getDirectMediaUrl && isLocalNative) {
+        const directHttpUrl = await api.getDirectMediaUrl(
+          activeItem.nativePath || activeItem.url
+        );
+        if (loadSeq !== loadSeqRef.current) return;
+        if (!directHttpUrl) {
+          setIsBuffering(false);
+          setIsPlaying(false);
+          setMediaError(
+            'Could not read this local file on disk. Verify the file still exists and is accessible.'
+          );
+          return;
+        }
+        loadDirectSource(directHttpUrl);
+        return;
+      }
+      loadDirectSource(activeItem.url);
+    };
+
     if (api?.probeMedia) {
       const probeTarget = activeItem.nativePath || activeItem.url;
       void api
@@ -515,7 +625,7 @@ export default function App() {
               setMediaError('FFmpeg could not connect to this RTSP/RTMP stream.');
               return;
             }
-            loadDirectSource();
+            await resolveAndLoadDirect();
             return;
           }
 
@@ -571,20 +681,23 @@ export default function App() {
               }
               video.src = remuxUrl;
               video.load();
+              if (isPlayingRef.current) {
+                playVideoSafely(video, shouldUseCors);
+              }
               return;
             }
           }
 
-          loadDirectSource();
+          await resolveAndLoadDirect();
         })
         .catch(() => {
-          loadDirectSource();
+          void resolveAndLoadDirect();
         });
     } else {
-      loadDirectSource();
+      void resolveAndLoadDirect();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeItem?.id, activeItem?.url]);
+  }, [activeItem?.id, activeItem?.url, activeItem?.nativePath, shouldUseCors]);
 
   // Sync play/pause & playbackRate with HTML5 <video>
   useEffect(() => {
@@ -592,14 +705,17 @@ export default function App() {
     if (!video || !activeItem) return;
     video.playbackRate = playbackRate;
     if (isPlaying) {
-      ensureContext();
-      video.play().catch(() => {
-        setIsPlaying(false);
-      });
+      const hasSource = Boolean(
+        video.getAttribute('src') || video.currentSrc || hlsRef.current
+      );
+      if (!hasSource) return;
+      if (video.paused) {
+        playVideoSafely(video, shouldUseCors);
+      }
     } else {
       video.pause();
     }
-  }, [isPlaying, playbackRate, activeItem, ensureContext]);
+  }, [isPlaying, playbackRate, activeItem, shouldUseCors, playVideoSafely]);
 
   const handleNext = useCallback(() => {
     if (queue.length === 0) return;
@@ -705,8 +821,19 @@ export default function App() {
       recordResumePosition(activeItem, t, totalDur);
     };
 
+    const onCanPlay = () => {
+      if (!activeItem) return;
+      setIsBuffering(false);
+      if (isPlayingRef.current && video.paused) {
+        playVideoSafely(video, shouldUseCors);
+      }
+    };
     const onWaiting = () => setIsBuffering(true);
-    const onPlaying = () => setIsBuffering(false);
+    const onPlaying = () => {
+      setIsBuffering(false);
+      setMediaError(null);
+      if (shouldUseCors) ensureContext();
+    };
     const onEnded = () => {
       if (activeItem && settings.rememberPosition) {
         const totalDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : duration;
@@ -716,6 +843,7 @@ export default function App() {
     };
     const onError = () => {
       if (!activeItem) return;
+      if (!video.currentSrc && !video.getAttribute('src')) return;
       setIsBuffering(false);
       setIsPlaying(false);
       setMediaError(
@@ -725,6 +853,7 @@ export default function App() {
 
     video.addEventListener('timeupdate', onTimeUpdate);
     video.addEventListener('loadedmetadata', onLoadedMeta);
+    video.addEventListener('canplay', onCanPlay);
     video.addEventListener('pause', onPause);
     video.addEventListener('waiting', onWaiting);
     video.addEventListener('playing', onPlaying);
@@ -734,6 +863,7 @@ export default function App() {
     return () => {
       video.removeEventListener('timeupdate', onTimeUpdate);
       video.removeEventListener('loadedmetadata', onLoadedMeta);
+      video.removeEventListener('canplay', onCanPlay);
       video.removeEventListener('pause', onPause);
       video.removeEventListener('waiting', onWaiting);
       video.removeEventListener('playing', onPlaying);
@@ -746,6 +876,9 @@ export default function App() {
     loopA,
     loopB,
     settings.rememberPosition,
+    shouldUseCors,
+    ensureContext,
+    playVideoSafely,
     handleNext,
     recordResumePosition,
     triggerOsd,
@@ -818,7 +951,7 @@ export default function App() {
             video.src = remuxUrl;
             video.load();
             if (isPlayingRef.current) {
-              video.play().catch(() => setIsPlaying(false));
+              playVideoSafely(video, shouldUseCors);
             }
           });
         return;
@@ -828,7 +961,7 @@ export default function App() {
         videoRef.current.currentTime = clamped;
       }
     },
-    [duration, chapters, activeItem, triggerOsd]
+    [duration, chapters, activeItem, shouldUseCors, playVideoSafely, triggerOsd]
   );
 
   const handleSetSpeed = useCallback(
@@ -881,12 +1014,12 @@ export default function App() {
             video.src = remuxUrl;
             video.load();
             if (isPlayingRef.current) {
-              video.play().catch(() => setIsPlaying(false));
+              playVideoSafely(video, shouldUseCors);
             }
           });
       }
     },
-    [audioTracks, activeItem, currentTime, triggerOsd]
+    [audioTracks, activeItem, currentTime, shouldUseCors, playVideoSafely, triggerOsd]
   );
 
   const handleSelectSubtitleTrack = useCallback(
@@ -1160,14 +1293,20 @@ export default function App() {
           }
         }
 
-        const url = URL.createObjectURL(file);
-        blobUrlsRef.current.push(url);
+        const nativePath = window.electronAPI?.getPathForFile?.(file) || undefined;
+        const url = nativePath
+          ? `file://${nativePath.replace(/\\/g, '/')}`
+          : URL.createObjectURL(file);
+        if (!nativePath) {
+          blobUrlsRef.current.push(url);
+        }
         addedMedia.push({
           id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
           title: deriveTitleFromSource(file.name),
           kind: detectMediaKind(file.name, file.type),
           sourceType: 'local',
           url,
+          nativePath,
           duration: 0,
           formatLabel: getFormatLabel(file.name, file.type),
           fileSize: formatFileSize(file.size),
@@ -1176,9 +1315,13 @@ export default function App() {
       }
 
       if (addedMedia.length > 0) {
+        ensureContext();
         setQueue((prev) => [...prev, ...addedMedia]);
         setActiveId(addedMedia[0].id);
         setIsPlaying(true);
+        if (settings.autoCollapseDrawer) {
+          setDrawerOpen(false);
+        }
         showToast(
           `Added ${addedMedia.length} item${addedMedia.length > 1 ? 's' : ''} to queue`
         );
@@ -1187,10 +1330,11 @@ export default function App() {
         setDrawerTab('subtitles');
       }
     },
-    [showToast, triggerOsd]
+    [showToast, triggerOsd, ensureContext, settings.autoCollapseDrawer]
   );
 
   const handleOpenLocalFiles = useCallback(async () => {
+    ensureContext();
     if (window.electronAPI) {
       const files = await window.electronAPI.openMediaDialog();
       if (files.length === 0) return;
@@ -1209,11 +1353,14 @@ export default function App() {
       setQueue((prev) => [...prev, ...items]);
       setActiveId(items[0].id);
       setIsPlaying(true);
+      if (settings.autoCollapseDrawer) {
+        setDrawerOpen(false);
+      }
       showToast(`Opened ${items.length} file${items.length > 1 ? 's' : ''}`);
       return;
     }
     mediaInputRef.current?.click();
-  }, [showToast]);
+  }, [showToast, ensureContext, settings.autoCollapseDrawer]);
 
   const handleOpenSubtitleFile = useCallback(async () => {
     if (window.electronAPI) {
@@ -1252,6 +1399,7 @@ export default function App() {
 
   const handlePlayStream = useCallback(
     (stream: CloudStream) => {
+      ensureContext();
       const item: MediaItem = {
         id: `stream-item-${Date.now()}`,
         title: stream.name,
@@ -1267,9 +1415,12 @@ export default function App() {
       setQueue((prev) => [...prev, item]);
       setActiveId(item.id);
       setIsPlaying(true);
+      if (settings.autoCollapseDrawer) {
+        setDrawerOpen(false);
+      }
       showToast(`Connecting to ${stream.name}`);
     },
-    [showToast]
+    [showToast, ensureContext, settings.autoCollapseDrawer]
   );
 
   const handleEnqueueStream = useCallback(
@@ -1298,10 +1449,12 @@ export default function App() {
         setStreams((prev) => [stream, ...prev]);
       }
       handlePlayStream(stream);
-      setDrawerTab('cloud');
-      setDrawerOpen(true);
+      if (!settings.autoCollapseDrawer) {
+        setDrawerTab('cloud');
+        setDrawerOpen(true);
+      }
     },
-    [handlePlayStream]
+    [handlePlayStream, settings.autoCollapseDrawer]
   );
 
   const handleExportSubtitles = useCallback(
@@ -1647,11 +1800,18 @@ export default function App() {
           showVisualizer={settings.showVisualizer}
           lightweightMode={settings.lightweightMode}
           miniMode={miniMode}
+          useCors={shouldUseCors}
           stageOsd={stageOsd}
           showBuildKit={showBuildKit}
           buildKitInfo={buildKitInfo}
           buildKitProgress={buildKitProgress}
           onTogglePlay={handleTogglePlay}
+          onStageInteract={() => {
+            ensureContext();
+            if (settings.autoCollapseDrawer && drawerOpen) {
+              setDrawerOpen(false);
+            }
+          }}
           onOpenLocalFiles={() => void handleOpenLocalFiles()}
           onOpenStreamModal={() => setActiveModal('stream')}
           onToggleFullscreen={handleToggleFullscreen}
@@ -1665,15 +1825,20 @@ export default function App() {
           activeTab={drawerTab}
           onTabChange={setDrawerTab}
           onClose={() => setDrawerOpen(false)}
+          onPointerInsideChange={handlePanelPointerChange}
           queue={queue}
           activeId={activeId}
           resumeMap={resumeMap}
           onSelectMedia={(id) => {
+            ensureContext();
             if (activeItem) {
               recordResumePosition(activeItem, currentTime, duration);
             }
             setActiveId(id);
             setIsPlaying(true);
+            if (settings.autoCollapseDrawer) {
+              setDrawerOpen(false);
+            }
           }}
           onRemoveMedia={(id) => {
             setQueue((prev) => {

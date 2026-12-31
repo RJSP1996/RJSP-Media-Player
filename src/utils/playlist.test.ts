@@ -13,6 +13,7 @@ import {
   reorderQueue,
   sanitizePersistedQueue,
   shouldLoopAB,
+  shouldUseCorsForSource,
   validateStreamUrl,
 } from './playlist';
 import { getResumeTimeForItem, upsertResumeEntry } from './persistence';
@@ -107,4 +108,12 @@ test('stores and clears per-file resume timestamps accurately', () => {
   // Near end clears resume marker
   map = upsertResumeEntry(map, item, 598, 600, 2000);
   assert.equal(getResumeTimeForItem(map, item), 0);
+});
+
+test('determines CORS mode accurately for local, loopback, same-origin, and remote sources', () => {
+  assert.equal(shouldUseCorsForSource('blob:http://localhost:3000/abc'), true);
+  assert.equal(shouldUseCorsForSource('http://127.0.0.1:45210/stream?token=x'), true);
+  assert.equal(shouldUseCorsForSource('file:///C:/Videos/movie.mkv', true), true);
+  assert.equal(shouldUseCorsForSource('https://app.example.com/clip.mp4', false, 'https://app.example.com'), true);
+  assert.equal(shouldUseCorsForSource('https://cdn.other.net/live/video.mp4', false, 'http://localhost:3000'), false);
 });

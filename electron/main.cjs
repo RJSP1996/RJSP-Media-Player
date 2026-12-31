@@ -355,13 +355,16 @@ ipcMain.handle('rjsp:set-mini-mode', (_event, enabled) => {
 });
 
 ipcMain.handle('rjsp:ffmpeg-status', async () => {
-  if (!ffmpegEngine.isAvailable()) return { available: false, port: 0 };
   const port = await ffmpegEngine.ensureServer().catch(() => 0);
-  return { available: port > 0, port };
+  return { available: ffmpegEngine.isAvailable(), port };
 });
 
 ipcMain.handle('rjsp:probe-media', async (_event, source) => {
   return ffmpegEngine.probeMedia(source);
+});
+
+ipcMain.handle('rjsp:get-direct-media-url', async (_event, source) => {
+  return ffmpegEngine.getDirectMediaUrl(source);
 });
 
 ipcMain.handle('rjsp:get-remux-url', async (_event, opts) => {
