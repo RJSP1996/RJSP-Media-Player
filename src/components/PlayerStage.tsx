@@ -1,7 +1,14 @@
 import { useEffect, useRef } from 'react';
-import { FolderOpen, Globe, Play, AlertCircle, Upload, Download } from 'lucide-react';
+import { FolderOpen, Globe, AlertCircle, Upload, Download } from 'lucide-react';
 import { APP_ICON_URL } from '../data/seed';
-import type { MediaItem, SubtitleCue, SubtitleStyle, VideoEffects } from '../types/media';
+import { StageOsd } from './StageOsd';
+import type {
+  MediaItem,
+  StageOsdState,
+  SubtitleCue,
+  SubtitleStyle,
+  VideoEffects,
+} from '../types/media';
 
 interface BuildKitSummary {
   ready: boolean;
@@ -23,6 +30,9 @@ interface PlayerStageProps {
   videoFx: VideoEffects;
   showVisualizer: boolean;
   lightweightMode: boolean;
+  miniMode: boolean;
+  stageOsd: StageOsdState | null;
+  showBuildKit: boolean;
   buildKitInfo: BuildKitSummary | null;
   buildKitProgress: number | null;
   onTogglePlay: () => void;
@@ -45,6 +55,9 @@ export function PlayerStage({
   videoFx,
   showVisualizer,
   lightweightMode,
+  miniMode,
+  stageOsd,
+  showBuildKit,
   buildKitInfo,
   buildKitProgress,
   onTogglePlay,
@@ -187,21 +200,23 @@ export function PlayerStage({
 
       {/* Clean Empty Stage (no sample videos or audios bundled) */}
       {!activeItem && (
-        <div className="flex max-w-lg flex-col items-center justify-center px-6 text-center">
+        <div className={`flex max-w-lg flex-col items-center justify-center px-6 text-center ${miniMode ? 'py-3' : ''}`}>
           <img
             src={APP_ICON_URL}
             alt="RJSP Media Player 3D icon"
             referrerPolicy="no-referrer"
-            className="mb-5 h-20 w-20 rounded-2xl object-cover shadow-2xl shadow-black/60 ring-1 ring-white/15"
+            className={`${miniMode ? 'mb-2 h-11 w-11 rounded-xl' : 'mb-5 h-20 w-20 rounded-2xl'} object-cover shadow-2xl shadow-black/60 ring-1 ring-white/15`}
           />
-          <h1 className="text-[22px] font-semibold tracking-tight text-[#f1f2f4]">
+          <h1 className={`${miniMode ? 'text-[15px]' : 'text-[22px]'} font-semibold tracking-tight text-[#f1f2f4]`}>
             Ready to play media
           </h1>
-          <p className="mt-2 text-[13px] leading-relaxed text-[#9ea4b0]">
-            Open any local video or audio file, drop SRT, VTT, or ASS subtitles onto the window,
-            or connect directly to a cloud stream.
-          </p>
-          <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+          {!miniMode && (
+            <p className="mt-2 text-[13px] leading-relaxed text-[#9ea4b0]">
+              Open any local video or audio file, drop SRT, VTT, or ASS subtitles onto the window,
+              or connect directly to a cloud stream.
+            </p>
+          )}
+          <div className={`${miniMode ? 'mt-3' : 'mt-6'} flex flex-wrap items-center justify-center gap-2.5`}>
             <button
               type="button"
               onClick={onOpenLocalFiles}
@@ -218,21 +233,27 @@ export function PlayerStage({
               <Globe className="h-4 w-4" />
               Open Stream
             </button>
-            <button
-              type="button"
-              onClick={onDownloadBuildKit}
-              disabled={buildKitProgress !== null}
-              className="btn-press flex items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[#1d2024] px-4 py-2 text-[13px] font-medium text-[#e1e4ea] hover:bg-[#2a2e34] disabled:opacity-75 whitespace-nowrap"
-            >
-              <Download className="h-4 w-4 text-[var(--accent)]" />
-              {buildKitProgress !== null
-                ? `Downloading Build Kit... ${buildKitProgress}%`
-                : `Download Build Kit${buildKitInfo?.ready ? ` (${buildKitInfo.sizeFormatted})` : ''}`}
-            </button>
+            {showBuildKit && !miniMode && (
+              <button
+                type="button"
+                onClick={onDownloadBuildKit}
+                disabled={buildKitProgress !== null}
+                className="btn-press flex items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[#1d2024] px-4 py-2 text-[13px] font-medium text-[#e1e4ea] hover:bg-[#2a2e34] disabled:opacity-75 whitespace-nowrap"
+              >
+                <Download className="h-4 w-4 text-[var(--accent)]" />
+                {buildKitProgress !== null
+                  ? `Downloading Build Kit... ${buildKitProgress}%`
+                  : `Download Build Kit${buildKitInfo?.ready ? ` (${buildKitInfo.sizeFormatted})` : ''}`}
+              </button>
+            )}
           </div>
-          <p className="mt-4 text-[11.5px] text-[#78808e]">
-            Includes Windows x64 Electron runtime, DLLs, NSIS compiler, 3D icon, and full source.
-          </p>
+          {!miniMode && (
+            <p className="mt-4 text-[11.5px] text-[#78808e]">
+              {showBuildKit
+                ? 'Includes Windows x64 Electron runtime, FFmpeg/FFprobe codecs, DLLs, NSIS, 3D icon, and source.'
+                : 'Supports MKV, MP4, WebM, AVI, MOV, MP3, FLAC, HLS/RTSP streams, chapters, and SRT/VTT/ASS subtitles.'}
+            </p>
+          )}
         </div>
       )}
 
@@ -255,6 +276,9 @@ export function PlayerStage({
           </p>
         </div>
       )}
+
+      {/* On-Screen Display (Volume, Seek, Speed, Subtitle Sync, Tracks) */}
+      <StageOsd osd={stageOsd} lightweightMode={lightweightMode} />
 
       {/* Buffering Indicator */}
       {isBuffering && (

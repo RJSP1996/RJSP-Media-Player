@@ -88,7 +88,7 @@ export const SUPPORTED_FORMATS = [
   {
     group: 'Video Containers',
     formats: 'MP4, MKV, WebM, MOV, AVI, FLV, WMV, M4V, OGV, TS, MTS, M2TS, MPG, MPEG, 3GP, VOB',
-    notes: 'Native Chromium/FFmpeg decoding in Web Preview & Windows Electron desktop build.',
+    notes: 'Bundled FFmpeg/FFprobe engine in Electron live-remuxes MKV, AVI, HEVC, AC3, DTS, and RTSP seamlessly.',
   },
   {
     group: 'Audio Formats',
@@ -97,13 +97,13 @@ export const SUPPORTED_FORMATS = [
   },
   {
     group: 'Subtitles',
-    formats: 'SRT, WebVTT (.vtt), ASS, SSA',
-    notes: 'Real-time millisecond offset shifting, binary-search cue sync, style controls, and synced export.',
+    formats: 'SRT, WebVTT (.vtt), ASS, SSA, Embedded MKV/MP4 tracks',
+    notes: 'Extract embedded tracks or load external subtitles with millisecond offset sync and style controls.',
   },
   {
     group: 'Cloud & Network',
-    formats: 'HTTP/HTTPS direct media, Adaptive HLS (.m3u8), M3U playlists, RTSP/RTMP (desktop engine)',
-    notes: 'Built-in hls.js adaptive stream demuxer with saved bookmark library.',
+    formats: 'HTTP/HTTPS direct media, Adaptive HLS (.m3u8), M3U playlists, RTSP/RTMP',
+    notes: 'Built-in hls.js adaptive stream demuxer and FFmpeg RTSP/RTMP desktop streaming.',
   },
 ];
 
@@ -112,6 +112,8 @@ export const KEYBOARD_SHORTCUTS = [
   { key: 'S', action: 'Stop playback' },
   { key: 'M', action: 'Mute / Unmute audio' },
   { key: 'F', action: 'Toggle fullscreen stage' },
+  { key: 'W', action: 'Toggle Mini-Player floating mode' },
+  { key: 'T', action: 'Toggle Always on Top pin' },
   { key: '← / →', action: 'Seek backward / forward (10s)' },
   { key: '↑ / ↓', action: 'Adjust volume (±5%)' },
   { key: 'G / H', action: 'Subtitle sync delay -50ms / +50ms' },

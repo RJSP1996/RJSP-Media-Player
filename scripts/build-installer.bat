@@ -25,7 +25,7 @@ if "!ROOT_DIR!"=="" (
   echo [ERROR] Could not locate Build Kit root folder ^(version.json not found^).
   echo.
   echo If you opened the ZIP file inside Windows Explorer without extracting it:
-  echo   1. Right-click RJSP-Media-Player-Build-Kit-v1.0-win64.zip
+  echo   1. Right-click RJSP-Media-Player-Build-Kit-v1.1-win64.zip
   echo   2. Click "Extract All..." and extract to a normal folder
   echo   3. Double-click BUILD-INSTALLER.bat inside the extracted folder
   goto :fail
@@ -44,8 +44,8 @@ set "SEM_VER="
 for /f "usebackq delims=" %%v in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "try { (Get-Content -Raw 'version.json' | ConvertFrom-Json).displayVersion } catch {}" 2^>nul`) do set "DISPLAY_VER=%%v"
 for /f "usebackq delims=" %%v in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "try { (Get-Content -Raw 'version.json' | ConvertFrom-Json).version } catch {}" 2^>nul`) do set "SEM_VER=%%v"
 
-if "!DISPLAY_VER!"=="" set "DISPLAY_VER=1.0"
-if "!SEM_VER!"=="" set "SEM_VER=1.0.0"
+if "!DISPLAY_VER!"=="" set "DISPLAY_VER=1.1"
+if "!SEM_VER!"=="" set "SEM_VER=1.1.0"
 
 echo Working Directory : !WORK_DIR!
 echo App / Kit Version : v!DISPLAY_VER! ^(!SEM_VER!^)
@@ -71,6 +71,14 @@ if not exist "build\icons\icon.ico" (
 )
 if not exist "scripts\installer.nsi" (
   echo [ERROR] Missing scripts\installer.nsi
+  goto :fail
+)
+if not exist "bin\ffmpeg.exe" (
+  echo [ERROR] Missing bin\ffmpeg.exe
+  goto :fail
+)
+if not exist "bin\ffprobe.exe" (
+  echo [ERROR] Missing bin\ffprobe.exe
   goto :fail
 )
 
@@ -114,6 +122,8 @@ mkdir "!APP_RES!\electron"
 if errorlevel 1 goto :fail
 mkdir "!APP_RES!\build\icons"
 if errorlevel 1 goto :fail
+mkdir "!APP_RES!\bin"
+if errorlevel 1 goto :fail
 
 xcopy "dist\*" "!APP_RES!\dist\" /E /I /Y /Q >nul
 if errorlevel 1 (
@@ -128,6 +138,11 @@ if errorlevel 1 (
 xcopy "build\icons\*" "!APP_RES!\build\icons\" /E /I /Y /Q >nul
 if errorlevel 1 (
   echo [ERROR] Failed to copy 3D icon assets.
+  goto :fail
+)
+xcopy "bin\*" "!APP_RES!\bin\" /E /I /Y /Q >nul
+if errorlevel 1 (
+  echo [ERROR] Failed to copy bundled FFmpeg and FFprobe binaries.
   goto :fail
 )
 copy /y "package.json" "!APP_RES!\package.json" >nul

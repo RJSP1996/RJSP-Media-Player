@@ -2,10 +2,10 @@ appId: com.rjsp.mediaplayer
 productName: RJSP Media Player
 copyright: "Copyright © 2026 (RJSP) Rodney Jan S. Parian"
 electronVersion: 35.1.5
-buildVersion: "1.0.0"
+buildVersion: "1.1.0"
 
 directories:
-  output: release/v1.0
+  output: release/v1.1
   buildResources: build
 
 files:
@@ -14,6 +14,10 @@ files:
   - build/icons/**/*
   - version.json
   - package.json
+
+extraResources:
+  - from: bin
+    to: bin
 
 asar: true
 compression: maximum
@@ -24,7 +28,7 @@ win:
       arch:
         - x64
   icon: build/icons/icon.ico
-  artifactName: "RJSP-Media-Player-Setup-v1.0-${arch}.${ext}"
+  artifactName: "RJSP-Media-Player-Setup-v1.1-${arch}.${ext}"
   publisherName: "(RJSP) Rodney Jan S. Parian"
   requestedExecutionLevel: requireAdministrator
 
@@ -51,9 +55,36 @@ fileAssociations:
   - ext: webm
     name: WebM Video
     icon: build/icons/icon.ico
+  - ext: mov
+    name: MOV Video
+    icon: build/icons/icon.ico
+  - ext: avi
+    name: AVI Video
+    icon: build/icons/icon.ico
+  - ext: m4v
+    name: M4V Video
+    icon: build/icons/icon.ico
+  - ext: ts
+    name: MPEG-TS Video
+    icon: build/icons/icon.ico
   - ext: mp3
     name: MP3 Audio
     icon: build/icons/icon.ico
   - ext: flac
     name: FLAC Audio
+    icon: build/icons/icon.ico
+  - ext: wav
+    name: WAV Audio
+    icon: build/icons/icon.ico
+  - ext: ogg
+    name: OGG Audio
+    icon: build/icons/icon.ico
+  - ext: m4a
+    name: M4A Audio
+    icon: build/icons/icon.ico
+  - ext: aac
+    name: AAC Audio
+    icon: build/icons/icon.ico
+  - ext: opus
+    name: Opus Audio
     icon: build/icons/icon.ico

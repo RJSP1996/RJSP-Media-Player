@@ -17,9 +17,17 @@ import {
   PanelRight,
   SlidersHorizontal,
   PictureInPicture2,
+  Layers,
+  ListVideo,
+  Check,
 } from 'lucide-react';
-import { formatDuration } from '../utils/playlist';
-import type { RepeatMode } from '../types/media';
+import { findActiveChapter, formatDuration } from '../utils/playlist';
+import type {
+  ChapterMarker,
+  MediaAudioTrack,
+  MediaSubtitleTrack,
+  RepeatMode,
+} from '../types/media';
 
 interface ControlBarProps {
   isPlaying: boolean;
@@ -55,6 +63,14 @@ interface ControlBarProps {
   onToggleFullscreen: () => void;
   onToggleDrawer: () => void;
   canPiP: boolean;
+  chapters: ChapterMarker[];
+  audioTracks: MediaAudioTrack[];
+  activeAudioTrackId: string | null;
+  subtitleTracks: MediaSubtitleTrack[];
+  activeSubtitleTrackId: string | null;
+  onSelectAudioTrack: (trackId: string) => void;
+  onSelectSubtitleTrack: (trackId: string | null) => void;
+  onLoadSubtitleFile: () => void;
 }
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
@@ -93,10 +109,20 @@ export function ControlBar({
   onToggleFullscreen,
   onToggleDrawer,
   canPiP,
+  chapters,
+  audioTracks,
+  activeAudioTrackId,
+  subtitleTracks,
+  activeSubtitleTrackId,
+  onSelectAudioTrack,
+  onSelectSubtitleTrack,
+  onLoadSubtitleFile,
 }: ControlBarProps) {
   const [hoverTime, setHoverTime] = useState<number | null>(null);
   const [hoverPercent, setHoverPercent] = useState(0);
   const [speedMenuOpen, setSpeedMenuOpen] = useState(false);
+  const [tracksMenuOpen, setTracksMenuOpen] = useState(false);
+  const [chaptersMenuOpen, setChaptersMenuOpen] = useState(false);
 
   const safeDuration = duration > 0 ? duration : 0;
   const progressPercent = safeDuration > 0 ? Math.min(100, (currentTime / safeDuration) * 100) : 0;
@@ -141,6 +167,20 @@ export function ControlBar({
               style={{ width: `${isLive ? 100 : progressPercent}%` }}
               className="absolute inset-y-0 left-0 rounded-full bg-[var(--accent)]"
             />
+            {/* Chapter Marker Ticks */}
+            {safeDuration > 0 &&
+              !isLive &&
+              chapters.map((ch) => {
+                const pct = (ch.startTime / safeDuration) * 100;
+                if (pct <= 0.5 || pct >= 99.5) return null;
+                return (
+                  <div
+                    key={ch.id}
+                    style={{ left: `${pct}%` }}
+                    className="absolute inset-y-0 w-[2px] -translate-x-1/2 bg-[#121315]/85"
+                  />
+                );
+              })}
           </div>
 
           <input
@@ -158,9 +198,12 @@ export function ControlBar({
           {hoverTime !== null && !isLive && (
             <div
               style={{ left: `${hoverPercent}%` }}
-              className="pointer-events-none absolute -top-7 -translate-x-1/2 rounded bg-[#2c3036] px-1.5 py-0.5 font-mono text-[10px] text-[#f1f2f4] shadow-lg ring-1 ring-white/10 tabular"
+              className="pointer-events-none absolute -top-7 -translate-x-1/2 whitespace-nowrap rounded bg-[#2c3036] px-2 py-0.5 font-mono text-[10px] text-[#f1f2f4] shadow-lg ring-1 ring-white/10 tabular"
             >
               {formatDuration(hoverTime)}
+              {chapters.length > 0 && findActiveChapter(chapters, hoverTime)
+                ? ` · ${findActiveChapter(chapters, hoverTime)?.title}`
+                : ''}
             </div>
           )}
         </div>
@@ -332,6 +375,172 @@ export function ControlBar({
           </div>
 
           <div className="hidden sm:block mx-0.5 h-4 w-px bg-white/10" />
+
+          {/* Multi-Track Audio & Subtitle Switcher */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setTracksMenuOpen((v) => !v);
+                setChaptersMenuOpen(false);
+                setSpeedMenuOpen(false);
+              }}
+              aria-label="Audio and subtitle tracks"
+              aria-expanded={tracksMenuOpen}
+              title="Audio & subtitle streams"
+              className={`btn-press flex h-8 w-8 items-center justify-center rounded-md ${
+                tracksMenuOpen || audioTracks.length > 1 || subtitleTracks.length > 0
+                  ? 'text-[#d5d9e2] hover:bg-white/[0.08] hover:text-white'
+                  : 'text-[#a8adb8] hover:bg-white/[0.08] hover:text-white'
+              }`}
+            >
+              <Layers className="h-4 w-4" />
+            </button>
+
+            {tracksMenuOpen && (
+              <div className="absolute bottom-[calc(100%+6px)] right-0 z-50 w-64 rounded-lg border border-[var(--border-strong)] bg-[#24272c] p-2 shadow-2xl shadow-black/70 text-left">
+                <div className="px-2 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-[#838a98]">
+                  Audio Streams
+                </div>
+                {audioTracks.length === 0 ? (
+                  <p className="px-2 py-1.5 text-[11.5px] text-[#78808e]">Default audio output</p>
+                ) : (
+                  <div className="space-y-0.5">
+                    {audioTracks.map((tr) => {
+                      const active = tr.id === activeAudioTrackId;
+                      return (
+                        <button
+                          key={tr.id}
+                          type="button"
+                          onClick={() => {
+                            onSelectAudioTrack(tr.id);
+                            setTracksMenuOpen(false);
+                          }}
+                          className={`btn-press flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-[11.5px] ${
+                            active
+                              ? 'bg-[var(--accent-muted)] text-[var(--accent)] font-medium'
+                              : 'text-[#d5d9e2] hover:bg-white/[0.06]'
+                          }`}
+                        >
+                          <span className="truncate">{tr.label}</span>
+                          {active && <Check className="h-3.5 w-3.5 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="my-1.5 border-t border-[var(--border-subtle)]" />
+
+                <div className="flex items-center justify-between px-2 py-1">
+                  <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#838a98]">
+                    Subtitle Streams
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTracksMenuOpen(false);
+                      onLoadSubtitleFile();
+                    }}
+                    className="text-[11px] font-medium text-[var(--accent)] hover:underline"
+                  >
+                    + Load File
+                  </button>
+                </div>
+                <div className="space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectSubtitleTrack(null);
+                      setTracksMenuOpen(false);
+                    }}
+                    className={`btn-press flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-[11.5px] ${
+                      !subtitlesEnabled || activeSubtitleTrackId === null
+                        ? 'bg-[var(--accent-muted)] text-[var(--accent)] font-medium'
+                        : 'text-[#d5d9e2] hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <span>Subtitles Off</span>
+                    {(!subtitlesEnabled || activeSubtitleTrackId === null) && (
+                      <Check className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                  </button>
+                  {subtitleTracks.map((sub) => {
+                    const active = subtitlesEnabled && sub.id === activeSubtitleTrackId;
+                    return (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        onClick={() => {
+                          onSelectSubtitleTrack(sub.id);
+                          setTracksMenuOpen(false);
+                        }}
+                        className={`btn-press flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-[11.5px] ${
+                          active
+                            ? 'bg-[var(--accent-muted)] text-[var(--accent)] font-medium'
+                            : 'text-[#d5d9e2] hover:bg-white/[0.06]'
+                        }`}
+                      >
+                        <span className="truncate">{sub.label}</span>
+                        {active && <Check className="h-3.5 w-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Chapters Menu (shown when media contains chapters) */}
+          {chapters.length > 0 && !compact && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setChaptersMenuOpen((v) => !v);
+                  setTracksMenuOpen(false);
+                  setSpeedMenuOpen(false);
+                }}
+                aria-label="Chapters"
+                aria-expanded={chaptersMenuOpen}
+                title={`Chapters (${chapters.length})`}
+                className="btn-press flex h-8 w-8 items-center justify-center rounded-md text-[#a8adb8] hover:bg-white/[0.08] hover:text-white"
+              >
+                <ListVideo className="h-4 w-4" />
+              </button>
+
+              {chaptersMenuOpen && (
+                <div className="rjsp-scroll absolute bottom-[calc(100%+6px)] right-0 z-50 max-h-64 w-64 overflow-y-auto rounded-lg border border-[var(--border-strong)] bg-[#24272c] p-1.5 shadow-2xl shadow-black/70 text-left">
+                  <div className="px-2 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-[#838a98]">
+                    Chapters ({chapters.length})
+                  </div>
+                  {chapters.map((ch) => {
+                    const activeCh = findActiveChapter(chapters, currentTime)?.id === ch.id;
+                    return (
+                      <button
+                        key={ch.id}
+                        type="button"
+                        onClick={() => {
+                          onSeek(ch.startTime);
+                          setChaptersMenuOpen(false);
+                        }}
+                        className={`btn-press flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-[11.5px] ${
+                          activeCh
+                            ? 'bg-[var(--accent-muted)] text-[var(--accent)] font-medium'
+                            : 'text-[#d5d9e2] hover:bg-white/[0.06]'
+                        }`}
+                      >
+                        <span className="truncate">{ch.title}</span>
+                        <span className="shrink-0 font-mono text-[10.5px] text-[#8d95a4] tabular">
+                          {formatDuration(ch.startTime)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
           <button
             type="button"

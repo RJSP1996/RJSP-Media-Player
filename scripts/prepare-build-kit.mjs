@@ -23,6 +23,9 @@ const nsisCacheZip = path.join(cacheDir, 'nsis-3.10.zip');
 const nsisExtractDir = path.join(cacheDir, 'nsis-raw');
 const nsisToolDir = path.join(cacheDir, 'tools', 'nsis');
 const rceditPath = path.join(cacheDir, 'tools', 'rcedit-x64.exe');
+const ffmpegCacheZip = path.join(cacheDir, 'ffmpeg-6.1-win-64.zip');
+const ffprobeCacheZip = path.join(cacheDir, 'ffprobe-6.1-win-64.zip');
+const binCacheDir = path.join(cacheDir, 'bin');
 
 const outDir = path.join(root, 'build-kit');
 const zipFilename = `RJSP-Media-Player-Build-Kit-v${displayVersion}-win64.zip`;
@@ -90,6 +93,42 @@ async function main() {
     rceditPath
   );
 
+  // 4b. Acquire Windows x64 FFmpeg & FFprobe 6.1 binaries for universal codec playback
+  await downloadFile(
+    'https://github.com/ffbinaries/ffbinaries-prebuilt/releases/download/v6.1/ffmpeg-6.1-win-64.zip',
+    ffmpegCacheZip
+  );
+  await downloadFile(
+    'https://github.com/ffbinaries/ffbinaries-prebuilt/releases/download/v6.1/ffprobe-6.1-win-64.zip',
+    ffprobeCacheZip
+  );
+  fs.mkdirSync(binCacheDir, { recursive: true });
+  if (!fs.existsSync(path.join(binCacheDir, 'ffmpeg.exe'))) {
+    execFileSync('unzip', ['-q', '-o', ffmpegCacheZip, '-d', binCacheDir], { stdio: 'inherit' });
+  }
+  if (!fs.existsSync(path.join(binCacheDir, 'ffprobe.exe'))) {
+    execFileSync('unzip', ['-q', '-o', ffprobeCacheZip, '-d', binCacheDir], { stdio: 'inherit' });
+  }
+  if (
+    !fs.existsSync(path.join(binCacheDir, 'ffmpeg.exe')) ||
+    !fs.existsSync(path.join(binCacheDir, 'ffprobe.exe'))
+  ) {
+    throw new Error('Failed to extract ffmpeg.exe and ffprobe.exe into build cache');
+  }
+
+  // Ensure Windows scripts have clean CRLF line endings
+  for (const scriptRel of [
+    'scripts/build-installer.bat',
+    'scripts/build-windows.bat',
+    'scripts/installer.nsi',
+  ]) {
+    const scriptAbs = path.join(root, scriptRel);
+    if (fs.existsSync(scriptAbs)) {
+      const content = fs.readFileSync(scriptAbs, 'utf8').replace(/\r?\n/g, '\r\n');
+      fs.writeFileSync(scriptAbs, content, 'utf8');
+    }
+  }
+
   // 5. Assemble complete Build Kit ZIP archive
   fs.mkdirSync(outDir, { recursive: true });
   const tempZipPath = `${zipPath}.tmp`;
@@ -135,8 +174,9 @@ async function main() {
     archive.directory(path.join(root, 'build'), `${rootPrefix}/build`);
     archive.directory(path.join(root, 'scripts'), `${rootPrefix}/scripts`);
 
-    // Windows Electron x64 Runtime + DLLs
+    // Windows Electron x64 Runtime + DLLs + FFmpeg/FFprobe binaries
     archive.directory(electronRuntimeDir, `${rootPrefix}/runtime/electron-win32-x64`);
+    archive.directory(binCacheDir, `${rootPrefix}/bin`);
 
     // Windows Installer Tools (NSIS + rcedit)
     archive.directory(nsisToolDir, `${rootPrefix}/tools/nsis`);

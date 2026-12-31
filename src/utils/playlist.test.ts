@@ -3,14 +3,19 @@ import assert from 'node:assert/strict';
 import {
   deriveTitleFromSource,
   detectMediaKind,
+  findActiveChapter,
   formatDuration,
   formatFileSize,
   getFormatLabel,
+  getMediaResumeKey,
   getNextQueueIndex,
   parseM3uPlaylist,
+  reorderQueue,
+  sanitizePersistedQueue,
   shouldLoopAB,
   validateStreamUrl,
 } from './playlist';
+import { getResumeTimeForItem, upsertResumeEntry } from './persistence';
 
 test('detects media kinds and clean titles across video/audio formats', () => {
   assert.equal(detectMediaKind('clip.mkv'), 'video');
@@ -65,4 +70,41 @@ test('formats durations, file sizes, queue transitions, and A-B loop bounds', ()
   assert.equal(shouldLoopAB(15, 10, 14), true);
   assert.equal(shouldLoopAB(12, 10, 14), false);
   assert.equal(shouldLoopAB(12, 10, null), false);
+});
+
+test('reorders queue immutably, resolves active chapters, and sanitizes persisted queue', () => {
+  const reordered = reorderQueue(['a', 'b', 'c', 'd'], 0, 2);
+  assert.deepEqual(reordered, ['b', 'c', 'a', 'd']);
+  assert.deepEqual(reorderQueue(['a', 'b'], -1, 1), ['a', 'b']);
+
+  const chapters = [
+    { id: 'c1', index: 1, title: 'Intro', startTime: 0, endTime: 30 },
+    { id: 'c2', index: 2, title: 'Main Act', startTime: 30, endTime: 120 },
+  ];
+  assert.equal(findActiveChapter(chapters, 5)?.id, 'c1');
+  assert.equal(findActiveChapter(chapters, 45)?.id, 'c2');
+
+  const cleaned = sanitizePersistedQueue([
+    { id: '1', title: 'Blob Clip', url: 'blob:http://localhost/123', kind: 'video', sourceType: 'local', duration: 10, formatLabel: 'MP4', addedAt: 1 },
+    { id: '2', title: 'Native Movie', url: 'file:///C:/Videos/movie.mkv', kind: 'video', sourceType: 'local', duration: 120, formatLabel: 'MKV', addedAt: 2 },
+  ]);
+  assert.equal(cleaned.length, 1);
+  assert.equal(cleaned[0].id, '2');
+});
+
+test('stores and clears per-file resume timestamps accurately', () => {
+  const item = {
+    sourceType: 'local' as const,
+    url: 'file:///C:/Videos/clip.mkv',
+    nativePath: 'C:\\Videos\\clip.mkv',
+    title: 'clip',
+    fileSize: '50 MB',
+  };
+  let map = upsertResumeEntry({}, item, 142, 600, 1000);
+  assert.equal(getResumeTimeForItem(map, item), 142);
+  assert.ok(getMediaResumeKey(item).startsWith('path:'));
+
+  // Near end clears resume marker
+  map = upsertResumeEntry(map, item, 598, 600, 2000);
+  assert.equal(getResumeTimeForItem(map, item), 0);
 });

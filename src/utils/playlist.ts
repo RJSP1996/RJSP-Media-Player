@@ -1,4 +1,4 @@
-import type { MediaKind, RepeatMode, StreamProtocol } from '../types/media';
+import type { ChapterMarker, MediaItem, MediaKind, RepeatMode, StreamProtocol } from '../types/media';
 
 const VIDEO_EXTENSIONS = new Set([
   'mp4',
@@ -283,4 +283,66 @@ export function shouldLoopAB(
   if (loopA === null || loopB === null) return false;
   if (loopB <= loopA + 0.1) return false;
   return currentTime >= loopB;
+}
+
+/**
+ * Immutable queue item reordering for drag-and-drop and keyboard move controls.
+ */
+export function reorderQueue<T>(items: T[], fromIndex: number, toIndex: number): T[] {
+  if (
+    fromIndex === toIndex ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= items.length ||
+    toIndex >= items.length
+  ) {
+    return items;
+  }
+  const next = [...items];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  return next;
+}
+
+/**
+ * Build a stable key for resume timestamps across restarts (handles ephemeral blob URLs cleanly).
+ */
+export function getMediaResumeKey(
+  item: Pick<MediaItem, 'sourceType' | 'url' | 'nativePath' | 'title' | 'fileSize'>
+): string {
+  if (item.nativePath) return `path:${item.nativePath.toLowerCase()}`;
+  if (item.url && !item.url.startsWith('blob:')) return `url:${item.url}`;
+  return `local:${item.title.toLowerCase()}|${item.fileSize || '0'}`;
+}
+
+/**
+ * Find the active chapter containing the given playback position in seconds.
+ */
+export function findActiveChapter(
+  chapters: ChapterMarker[],
+  timeSeconds: number
+): ChapterMarker | null {
+  if (!chapters || chapters.length === 0 || !Number.isFinite(timeSeconds)) return null;
+  for (let i = chapters.length - 1; i >= 0; i--) {
+    if (timeSeconds >= chapters[i].startTime - 0.05) {
+      return chapters[i];
+    }
+  }
+  return chapters[0] ?? null;
+}
+
+/**
+ * Filter restored queue items, dropping expired browser blob: URLs that cannot survive reloads.
+ */
+export function sanitizePersistedQueue(raw: unknown): MediaItem[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((entry): entry is MediaItem => {
+    if (!entry || typeof entry !== 'object') return false;
+    const item = entry as Partial<MediaItem>;
+    if (typeof item.id !== 'string' || typeof item.url !== 'string' || typeof item.title !== 'string') {
+      return false;
+    }
+    if (item.url.startsWith('blob:')) return false;
+    return true;
+  });
 }

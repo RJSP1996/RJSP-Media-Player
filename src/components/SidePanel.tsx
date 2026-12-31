@@ -12,15 +12,20 @@ import {
   Music,
   X,
   Crosshair,
+  GripVertical,
+  ArrowUp,
+  ArrowDown,
 } from 'lucide-react';
 import { EQ_FREQUENCIES, EQ_PRESETS } from '../data/seed';
 import { formatDuration } from '../utils/playlist';
+import { getResumeTimeForItem } from '../utils/persistence';
 import { formatCueShortTime, shiftSubtitleCue } from '../utils/subtitles';
 import type {
   AudioEqState,
   CloudStream,
   DrawerTab,
   MediaItem,
+  ResumeEntry,
   SubtitleCue,
   SubtitleStyle,
 } from '../types/media';
@@ -36,8 +41,10 @@ interface SidePanelProps {
   // Queue
   queue: MediaItem[];
   activeId: string | null;
+  resumeMap: Record<string, ResumeEntry>;
   onSelectMedia: (id: string) => void;
   onRemoveMedia: (id: string) => void;
+  onReorderQueue: (fromIndex: number, toIndex: number) => void;
   onClearQueue: () => void;
   onOpenLocalFiles: () => void;
 
@@ -85,8 +92,10 @@ export function SidePanel({
   onClose,
   queue,
   activeId,
+  resumeMap,
   onSelectMedia,
   onRemoveMedia,
+  onReorderQueue,
   onClearQueue,
   onOpenLocalFiles,
   subtitles,
@@ -114,6 +123,8 @@ export function SidePanel({
   const [queueQuery, setQueueQuery] = useState('');
   const [cueQuery, setCueQuery] = useState('');
   const [streamQuery, setStreamQuery] = useState('');
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
 
   const filteredQueue = useMemo(() => {
     const q = queueQuery.trim().toLowerCase();
@@ -250,17 +261,57 @@ export function SidePanel({
               <ul className="divide-y divide-[var(--border-subtle)]">
                 {filteredQueue.map((item) => {
                   const isActive = item.id === activeId;
+                  const trueIdx = queue.findIndex((q) => q.id === item.id);
+                  const canReorder = !queueQuery.trim();
+                  const resumeSec = getResumeTimeForItem(resumeMap, item);
+                  const resumePct =
+                    resumeSec > 0 && item.duration > 0
+                      ? Math.min(100, Math.round((resumeSec / item.duration) * 100))
+                      : 0;
+                  const isDropTarget = dragOverIndex === trueIdx && dragIndex !== trueIdx;
+
                   return (
                     <li
                       key={item.id}
-                      className={`group flex items-center gap-2.5 px-3 py-2.5 transition-colors ${
+                      draggable={canReorder}
+                      onDragStart={() => {
+                        if (!canReorder) return;
+                        setDragIndex(trueIdx);
+                      }}
+                      onDragOver={(e) => {
+                        if (!canReorder || dragIndex === null) return;
+                        e.preventDefault();
+                        setDragOverIndex(trueIdx);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        if (canReorder && dragIndex !== null && dragIndex !== trueIdx) {
+                          onReorderQueue(dragIndex, trueIdx);
+                        }
+                        setDragIndex(null);
+                        setDragOverIndex(null);
+                      }}
+                      onDragEnd={() => {
+                        setDragIndex(null);
+                        setDragOverIndex(null);
+                      }}
+                      className={`group relative flex items-center gap-1.5 px-2.5 py-2.5 transition-colors ${
                         isActive ? 'bg-[var(--accent-muted)]' : 'hover:bg-white/[0.04]'
-                      }`}
+                      } ${isDropTarget ? 'border-t-2 border-t-[var(--accent)]' : ''}`}
                     >
+                      {canReorder && (
+                        <span
+                          title="Drag to reorder"
+                          className="cursor-grab text-[#676e7c] opacity-55 group-hover:opacity-100"
+                        >
+                          <GripVertical className="h-3.5 w-3.5" />
+                        </span>
+                      )}
+
                       <button
                         type="button"
                         onClick={() => onSelectMedia(item.id)}
-                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
                       >
                         <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[#2a2d33] text-[#a8adb8]">
                           {item.kind === 'audio' ? (
@@ -287,9 +338,48 @@ export function SidePanel({
                                   ? formatDuration(item.duration)
                                   : '--:--'}
                             </span>
+                            {resumeSec > 0 && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono text-[10px] text-[var(--accent)] tabular">
+                                  {formatDuration(resumeSec)}
+                                </span>
+                              </>
+                            )}
                           </div>
+                          {resumePct > 0 && (
+                            <div className="mt-1 h-[2px] w-full overflow-hidden rounded-full bg-white/10">
+                              <div
+                                style={{ width: `${resumePct}%` }}
+                                className="h-full bg-[var(--accent)]"
+                              />
+                            </div>
+                          )}
                         </div>
                       </button>
+
+                      {canReorder && queue.length > 1 && (
+                        <div className="hidden group-hover:flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            disabled={trueIdx <= 0}
+                            onClick={() => onReorderQueue(trueIdx, trueIdx - 1)}
+                            aria-label={`Move ${item.title} up`}
+                            className="btn-press flex h-6 w-6 items-center justify-center rounded text-[#8d95a4] hover:bg-white/[0.08] hover:text-white disabled:opacity-30"
+                          >
+                            <ArrowUp className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={trueIdx >= queue.length - 1}
+                            onClick={() => onReorderQueue(trueIdx, trueIdx + 1)}
+                            aria-label={`Move ${item.title} down`}
+                            className="btn-press flex h-6 w-6 items-center justify-center rounded text-[#8d95a4] hover:bg-white/[0.08] hover:text-white disabled:opacity-30"
+                          >
+                            <ArrowDown className="h-3 w-3" />
+                          </button>
+                        </div>
+                      )}
 
                       <button
                         type="button"

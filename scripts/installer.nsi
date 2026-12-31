@@ -6,15 +6,17 @@ Unicode True
 !include "FileFunc.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "1.0.0"
+  !define APP_VERSION "1.1.0"
 !endif
 !ifndef DISPLAY_VERSION
-  !define DISPLAY_VERSION "1.0"
+  !define DISPLAY_VERSION "1.1"
 !endif
 
 !define APP_NAME "RJSP Media Player"
 !define APP_PUBLISHER "(RJSP) Rodney Jan S. Parian"
 !define APP_EXE "RJSP Media Player.exe"
+!define APP_PROGID "RJSPMediaPlayer.AssocFile"
+!define CAPABILITIES_KEY "Software\RJSP Media Player\Capabilities"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\RJSPMediaPlayer"
 !define LEGACY_UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\RJSPMedialPlayer"
 
@@ -37,10 +39,12 @@ VIAddVersionKey "ProductVersion" "${APP_VERSION}"
 !define MUI_ABORTWARNING
 !define MUI_ICON "..\build\icons\icon.ico"
 !define MUI_UNICON "..\build\icons\icon.ico"
+!define MUI_COMPONENTSPAGE_SMALLDESC
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "Launch ${APP_NAME}"
 
 !insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -49,6 +53,24 @@ VIAddVersionKey "ProductVersion" "${APP_VERSION}"
 !insertmacro MUI_UNPAGE_INSTFILES
 
 !insertmacro MUI_LANGUAGE "English"
+
+!macro RegisterMediaExt EXT
+  WriteRegStr HKLM "Software\Classes\${EXT}\OpenWithProgids" "${APP_PROGID}" ""
+  WriteRegStr HKLM "${CAPABILITIES_KEY}\FileAssociations" "${EXT}" "${APP_PROGID}"
+!macroend
+
+!macro SetDefaultMediaExt EXT
+  WriteRegStr HKLM "Software\Classes\${EXT}" "" "${APP_PROGID}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\${EXT}\OpenWithProgids" "${APP_PROGID}" ""
+!macroend
+
+!macro UnregisterMediaExt EXT
+  ReadRegStr $0 HKLM "Software\Classes\${EXT}" ""
+  StrCmp $0 "${APP_PROGID}" 0 +2
+    DeleteRegValue HKLM "Software\Classes\${EXT}" ""
+  DeleteRegValue HKLM "Software\Classes\${EXT}\OpenWithProgids" "${APP_PROGID}"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\${EXT}\OpenWithProgids" "${APP_PROGID}"
+!macroend
 
 Function .onInit
   SetRegView 64
@@ -85,7 +107,7 @@ Section "RJSP Media Player (Required)" SecMain
 
   SetOutPath "$INSTDIR"
 
-  ; Copy complete self-contained Electron runtime, DLLs, and packaged app
+  ; Copy complete self-contained Electron runtime, DLLs, FFmpeg, and packaged app
   File /r "..\build-staging\win-unpacked\*.*"
 
   ; Create uninstaller
@@ -122,6 +144,71 @@ Section "Desktop Shortcut" SecDesktop
   CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
 SectionEnd
 
+Section "Register Video & Audio Formats" SecFileAssoc
+  SetRegView 64
+  WriteRegStr HKLM "Software\Classes\${APP_PROGID}" "" "${APP_NAME} Media File"
+  WriteRegStr HKLM "Software\Classes\${APP_PROGID}\DefaultIcon" "" "$INSTDIR\${APP_EXE},0"
+  WriteRegStr HKLM "Software\Classes\${APP_PROGID}\shell\open" "FriendlyAppName" "${APP_NAME}"
+  WriteRegStr HKLM "Software\Classes\${APP_PROGID}\shell\open\command" "" '"$INSTDIR\${APP_EXE}" "%1"'
+
+  WriteRegStr HKLM "${CAPABILITIES_KEY}" "ApplicationName" "${APP_NAME}"
+  WriteRegStr HKLM "${CAPABILITIES_KEY}" "ApplicationDescription" "Universal video and audio desktop media player powered by FFmpeg."
+  WriteRegStr HKLM "Software\RegisteredApplications" "${APP_NAME}" "${CAPABILITIES_KEY}"
+
+  !insertmacro RegisterMediaExt ".mp4"
+  !insertmacro RegisterMediaExt ".mkv"
+  !insertmacro RegisterMediaExt ".webm"
+  !insertmacro RegisterMediaExt ".mov"
+  !insertmacro RegisterMediaExt ".avi"
+  !insertmacro RegisterMediaExt ".flv"
+  !insertmacro RegisterMediaExt ".wmv"
+  !insertmacro RegisterMediaExt ".m4v"
+  !insertmacro RegisterMediaExt ".ts"
+  !insertmacro RegisterMediaExt ".mp3"
+  !insertmacro RegisterMediaExt ".flac"
+  !insertmacro RegisterMediaExt ".wav"
+  !insertmacro RegisterMediaExt ".ogg"
+  !insertmacro RegisterMediaExt ".m4a"
+  !insertmacro RegisterMediaExt ".aac"
+  !insertmacro RegisterMediaExt ".opus"
+
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+SectionEnd
+
+Section "Set as Default Video & Audio Player" SecDefaultPlayer
+  SetRegView 64
+  WriteRegStr HKLM "Software\Classes\${APP_PROGID}" "" "${APP_NAME} Media File"
+  WriteRegStr HKLM "Software\Classes\${APP_PROGID}\DefaultIcon" "" "$INSTDIR\${APP_EXE},0"
+  WriteRegStr HKLM "Software\Classes\${APP_PROGID}\shell\open" "FriendlyAppName" "${APP_NAME}"
+  WriteRegStr HKLM "Software\Classes\${APP_PROGID}\shell\open\command" "" '"$INSTDIR\${APP_EXE}" "%1"'
+
+  !insertmacro SetDefaultMediaExt ".mp4"
+  !insertmacro SetDefaultMediaExt ".mkv"
+  !insertmacro SetDefaultMediaExt ".webm"
+  !insertmacro SetDefaultMediaExt ".mov"
+  !insertmacro SetDefaultMediaExt ".avi"
+  !insertmacro SetDefaultMediaExt ".flv"
+  !insertmacro SetDefaultMediaExt ".wmv"
+  !insertmacro SetDefaultMediaExt ".m4v"
+  !insertmacro SetDefaultMediaExt ".ts"
+  !insertmacro SetDefaultMediaExt ".mp3"
+  !insertmacro SetDefaultMediaExt ".flac"
+  !insertmacro SetDefaultMediaExt ".wav"
+  !insertmacro SetDefaultMediaExt ".ogg"
+  !insertmacro SetDefaultMediaExt ".m4a"
+  !insertmacro SetDefaultMediaExt ".aac"
+  !insertmacro SetDefaultMediaExt ".opus"
+
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+SectionEnd
+
+!insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecMain} "Installs ${APP_NAME}, bundled FFmpeg/FFprobe codecs, and Start Menu shortcuts into C:\Program Files."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "Adds an ${APP_NAME} shortcut with its 3D icon to your Desktop."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecFileAssoc} "Registers MP4, MKV, WebM, MOV, AVI, MP3, FLAC, WAV, OGG, AAC, and other media formats in Windows 'Open with'."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecDefaultPlayer} "Sets ${APP_NAME} as your default program for opening video and audio files during setup."
+!insertmacro MUI_FUNCTION_DESCRIPTION_END
+
 Section "Uninstall"
   SetRegView 64
   SetShellVarContext all
@@ -129,6 +216,28 @@ Section "Uninstall"
   nsExec::Exec 'taskkill /F /IM "${APP_EXE}" /T'
   Pop $0
   Sleep 300
+
+  !insertmacro UnregisterMediaExt ".mp4"
+  !insertmacro UnregisterMediaExt ".mkv"
+  !insertmacro UnregisterMediaExt ".webm"
+  !insertmacro UnregisterMediaExt ".mov"
+  !insertmacro UnregisterMediaExt ".avi"
+  !insertmacro UnregisterMediaExt ".flv"
+  !insertmacro UnregisterMediaExt ".wmv"
+  !insertmacro UnregisterMediaExt ".m4v"
+  !insertmacro UnregisterMediaExt ".ts"
+  !insertmacro UnregisterMediaExt ".mp3"
+  !insertmacro UnregisterMediaExt ".flac"
+  !insertmacro UnregisterMediaExt ".wav"
+  !insertmacro UnregisterMediaExt ".ogg"
+  !insertmacro UnregisterMediaExt ".m4a"
+  !insertmacro UnregisterMediaExt ".aac"
+  !insertmacro UnregisterMediaExt ".opus"
+
+  DeleteRegKey HKLM "Software\Classes\${APP_PROGID}"
+  DeleteRegKey HKLM "Software\RJSP Media Player"
+  DeleteRegValue HKLM "Software\RegisteredApplications" "${APP_NAME}"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 
   Delete "$DESKTOP\${APP_NAME}.lnk"
   RMDir /r "$SMPROGRAMS\${APP_NAME}"

@@ -57,9 +57,10 @@ async function startServer() {
       includes: [
         'Full React + Electron source code (src/, electron/)',
         'Compiled production UI bundle (dist/)',
+        'Bundled Windows x64 FFmpeg 6.1 & FFprobe 6.1 codecs (bin/ffmpeg.exe, bin/ffprobe.exe)',
         'Windows Electron v35.1.5 x64 runtime & DLLs (electron.exe, ffmpeg.dll, libEGL.dll, libGLESv2.dll, d3dcompiler_47.dll, vk_swiftshader.dll, vulkan-1.dll)',
         'Multi-resolution 3D Windows icon (icon.ico + 16–256px PNGs)',
-        'NSIS v3.10 installer compiler (makensis.exe) & rcedit-x64.exe',
+        'NSIS v3.10 installer compiler with optional Default Video & Audio Player setup & rcedit-x64.exe',
         '1-click offline installer builder (BUILD-INSTALLER.bat)',
       ],
     });

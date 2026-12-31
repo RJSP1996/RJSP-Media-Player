@@ -22,14 +22,25 @@ import {
 import {
   deriveTitleFromSource,
   detectMediaKind,
+  findActiveChapter,
+  formatDuration,
   formatFileSize,
   getExtension,
   getFormatLabel,
   getNextQueueIndex,
   parseM3uPlaylist,
+  reorderQueue,
   shouldLoopAB,
   SUBTITLE_EXTENSIONS,
 } from './utils/playlist';
+import {
+  getResumeTimeForItem,
+  loadPersistedQueueState,
+  loadResumeMap,
+  savePersistedQueueState,
+  saveResumeMap,
+  upsertResumeEntry,
+} from './utils/persistence';
 import {
   calculateSyncOffsetMs,
   findActiveCue,
@@ -41,10 +52,15 @@ import type {
   ActiveModal,
   AppSettings,
   AudioEqState,
+  ChapterMarker,
   CloudStream,
   DrawerTab,
+  MediaAudioTrack,
   MediaItem,
+  MediaSubtitleTrack,
   RepeatMode,
+  ResumeEntry,
+  StageOsdState,
   SubtitleCue,
   SubtitleStyle,
   VideoEffects,
@@ -120,6 +136,9 @@ function triggerDownload(filename: string, content: string, mime = 'text/plain;c
 
 export default function App() {
   const displayProfile = useDisplayAdapt();
+  const isElectron = Boolean(typeof window !== 'undefined' && window.electronAPI?.isElectron);
+  const showBuildKit = !isElectron;
+
   const rootRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
@@ -128,8 +147,17 @@ export default function App() {
   const m3uInputRef = useRef<HTMLInputElement | null>(null);
   const blobUrlsRef = useRef<string[]>([]);
   const toastTimerRef = useRef<number>(0);
+  const osdTimerRef = useRef<number>(0);
+  const osdSeqRef = useRef<number>(1);
+  const loadSeqRef = useRef<number>(0);
+  const usingRemuxRef = useRef<boolean>(false);
+  const remuxOffsetRef = useRef<number>(0);
+  const remuxAudioIndexRef = useRef<number | undefined>(undefined);
+  const resumedItemIdRef = useRef<string | null>(null);
+  const lastResumeWriteRef = useRef<number>(0);
+  const isPlayingRef = useRef<boolean>(false);
 
-  // Persisted state
+  // Persisted settings & bookmarks
   const [settings, setSettings] = useState<AppSettings>(() => {
     const loaded = loadJson<AppSettings>(STORAGE_KEYS.settings, DEFAULT_SETTINGS);
     return {
@@ -143,15 +171,34 @@ export default function App() {
   });
   const [streams, setStreams] = useState<CloudStream[]>(loadStreams);
   const [eq, setEq] = useState<AudioEqState>(() => loadJson(STORAGE_KEYS.eq, DEFAULT_EQ));
+  const [resumeMap, setResumeMap] = useState<Record<string, ResumeEntry>>(() =>
+    settings.rememberPosition ? loadResumeMap() : {}
+  );
+  const resumeMapRef = useRef<Record<string, ResumeEntry>>(resumeMap);
+  resumeMapRef.current = resumeMap;
 
-  // Queue & active playback state
-  const [queue, setQueue] = useState<MediaItem[]>(INITIAL_QUEUE);
-  const [activeId, setActiveId] = useState<string | null>(INITIAL_QUEUE[0]?.id ?? null);
+  // Persisted queue & active playback state
+  const initialQueueState = useMemo(() => {
+    if (!settings.rememberPosition) {
+      return { queue: INITIAL_QUEUE, activeId: INITIAL_QUEUE[0]?.id ?? null };
+    }
+    const restored = loadPersistedQueueState();
+    return restored.queue.length > 0
+      ? restored
+      : { queue: INITIAL_QUEUE, activeId: INITIAL_QUEUE[0]?.id ?? null };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const [queue, setQueue] = useState<MediaItem[]>(initialQueueState.queue);
+  const [activeId, setActiveId] = useState<string | null>(initialQueueState.activeId);
   const [isPlaying, setIsPlaying] = useState(false);
+  isPlayingRef.current = isPlaying;
   const [isBuffering, setIsBuffering] = useState(false);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(INITIAL_QUEUE[0]?.duration ?? 0);
+  const [duration, setDuration] = useState(
+    () => initialQueueState.queue.find((q) => q.id === initialQueueState.activeId)?.duration ?? 0
+  );
   const [volume, setVolume] = useState(0.85);
   const [muted, setMuted] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
@@ -160,7 +207,14 @@ export default function App() {
   const [loopA, setLoopA] = useState<number | null>(null);
   const [loopB, setLoopB] = useState<number | null>(null);
 
-  // Subtitles (empty until user loads SRT/VTT/ASS)
+  // Multi-track audio, subtitle streams & chapter markers
+  const [audioTracks, setAudioTracks] = useState<MediaAudioTrack[]>([]);
+  const [activeAudioTrackId, setActiveAudioTrackId] = useState<string | null>(null);
+  const [subtitleTracks, setSubtitleTracks] = useState<MediaSubtitleTrack[]>([]);
+  const [activeSubtitleTrackId, setActiveSubtitleTrackId] = useState<string | null>(null);
+  const [chapters, setChapters] = useState<ChapterMarker[]>([]);
+
+  // Subtitles (empty until user loads SRT/VTT/ASS or selects embedded stream)
   const [subtitles, setSubtitles] = useState<SubtitleCue[]>([]);
   const [subtitleFileName, setSubtitleFileName] = useState('');
   const [subtitleOffsetMs, setSubtitleOffsetMs] = useState(0);
@@ -176,8 +230,11 @@ export default function App() {
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
+  const [miniMode, setMiniMode] = useState(false);
+  const [alwaysOnTop, setAlwaysOnTop] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [stageOsd, setStageOsd] = useState<StageOsdState | null>(null);
 
   const activeItem = useMemo(
     () => queue.find((item) => item.id === activeId) ?? null,
@@ -195,6 +252,16 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 1900);
   }, []);
 
+  const triggerOsd = useCallback(
+    (kind: StageOsdState['kind'], label: string, value?: string, percent?: number) => {
+      osdSeqRef.current += 1;
+      setStageOsd({ id: osdSeqRef.current, kind, label, value, percent });
+      window.clearTimeout(osdTimerRef.current);
+      osdTimerRef.current = window.setTimeout(() => setStageOsd(null), 2000);
+    },
+    []
+  );
+
   // Apply customizable accent theme CSS variables & lightweight mode class
   useEffect(() => {
     const theme = ACCENT_THEMES[settings.accent] ?? ACCENT_THEMES.amber;
@@ -207,7 +274,7 @@ export default function App() {
     root.classList.toggle('lightweight-mode', settings.lightweightMode);
   }, [settings.accent, settings.lightweightMode]);
 
-  // Persist user preferences when rememberPosition is enabled
+  // Persist user preferences, queue, resume timestamps, streams & EQ
   useEffect(() => {
     if (!settings.rememberPosition) return;
     try {
@@ -216,6 +283,16 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [settings]);
+
+  useEffect(() => {
+    if (!settings.rememberPosition) return;
+    savePersistedQueueState(queue, activeId);
+  }, [queue, activeId, settings.rememberPosition]);
+
+  useEffect(() => {
+    if (!settings.rememberPosition) return;
+    saveResumeMap(resumeMap);
+  }, [resumeMap, settings.rememberPosition]);
 
   useEffect(() => {
     try {
@@ -242,7 +319,15 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [displayProfile.autoOverlayDrawer]);
 
-  // Track Electron maximize state & native file-open events
+  const recordResumePosition = useCallback(
+    (item: MediaItem | null, posSeconds: number, durSeconds: number) => {
+      if (!settings.rememberPosition || !item) return;
+      setResumeMap((prev) => upsertResumeEntry(prev, item, posSeconds, durSeconds));
+    },
+    [settings.rememberPosition]
+  );
+
+  // Track Electron maximize state & native file-open events (including Windows file associations)
   useEffect(() => {
     const api = window.electronAPI;
     if (!api) return;
@@ -258,6 +343,7 @@ export default function App() {
           kind: detectMediaKind(filePath),
           sourceType: 'local',
           url: fileUrl,
+          nativePath: filePath,
           duration: 0,
           formatLabel: getFormatLabel(filePath),
           addedAt: Date.now(),
@@ -274,9 +360,9 @@ export default function App() {
     };
   }, [showToast]);
 
-  // Fetch Build Kit ZIP status & size (when running against server)
+  // Fetch Build Kit ZIP status & size ONLY in Web Preview version
   useEffect(() => {
-    if (window.electronAPI?.isElectron) return;
+    if (!showBuildKit) return;
     fetch('/api/build-kit/info', { credentials: 'same-origin', cache: 'no-store' })
       .then((res) => {
         const ct = res.headers.get('content-type') || '';
@@ -288,7 +374,7 @@ export default function App() {
         }
       })
       .catch(() => undefined);
-  }, []);
+  }, [showBuildKit]);
 
   // Audio engine hook (10-band EQ, 200% boost, stereo pan)
   const { analyserRef, attachMediaElement, ensureContext } = useAudioEngine({
@@ -298,18 +384,31 @@ export default function App() {
     muted,
   });
 
-  // Load real media (local file or cloud stream / HLS .m3u8) into HTML5 <video>
+  // Load real media (local file, FFmpeg remux stream in Electron, or HLS .m3u8) into HTML5 <video>
   useEffect(() => {
     const video = videoRef.current;
     if (hlsRef.current) {
       hlsRef.current.destroy();
       hlsRef.current = null;
     }
+
+    const loadSeq = ++loadSeqRef.current;
+    usingRemuxRef.current = false;
+    remuxOffsetRef.current = 0;
+    remuxAudioIndexRef.current = undefined;
+    resumedItemIdRef.current = null;
+    lastResumeWriteRef.current = 0;
+
     setMediaError(null);
     setIsBuffering(false);
     setLoopA(null);
     setLoopB(null);
     setCurrentTime(0);
+    setAudioTracks([]);
+    setActiveAudioTrackId(null);
+    setSubtitleTracks([]);
+    setActiveSubtitleTrackId(null);
+    setChapters(activeItem?.chapters ?? []);
 
     if (!activeItem) {
       if (video) {
@@ -323,9 +422,12 @@ export default function App() {
 
     if (!video) return;
 
-    if (/^rtsp:\/\//i.test(activeItem.url) || /^rtmp:\/\//i.test(activeItem.url)) {
+    const isRtspOrRtmp =
+      /^rtsp:\/\//i.test(activeItem.url) || /^rtmp:\/\//i.test(activeItem.url);
+
+    if (isRtspOrRtmp && !window.electronAPI) {
       setMediaError(
-        'RTSP/RTMP streams require the native Windows Electron build with FFmpeg/libVLC helper. Use an HTTP/MP4 or HLS (.m3u8) URL in Web Preview.'
+        'RTSP/RTMP streams require the native Windows Electron build with bundled FFmpeg. Use an HTTP/MP4 or HLS (.m3u8) URL in Web Preview.'
       );
       setIsPlaying(false);
       return;
@@ -335,35 +437,151 @@ export default function App() {
     setIsBuffering(true);
     attachMediaElement();
 
-    const isHls =
-      getExtension(activeItem.url) === 'm3u8' || /m3u8/i.test(activeItem.url);
+    const loadDirectSource = () => {
+      if (loadSeq !== loadSeqRef.current) return;
+      const isHls =
+        getExtension(activeItem.url) === 'm3u8' || /m3u8/i.test(activeItem.url);
 
-    if (isHls && Hls.isSupported()) {
-      const hls = new Hls({
-        enableWorker: true,
-        lowLatencyMode: false,
-      });
-      hlsRef.current = hls;
-      hls.loadSource(activeItem.url);
-      hls.attachMedia(video);
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        setIsBuffering(false);
-        if (isPlaying) {
-          video.play().catch(() => setIsPlaying(false));
-        }
-      });
-      hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (data.fatal) {
+      if (isHls && Hls.isSupported()) {
+        const hls = new Hls({
+          enableWorker: true,
+          lowLatencyMode: false,
+        });
+        hlsRef.current = hls;
+        hls.loadSource(activeItem.url);
+        hls.attachMedia(video);
+
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          if (loadSeq !== loadSeqRef.current) return;
           setIsBuffering(false);
-          setIsPlaying(false);
-          setMediaError(
-            'Stream failed to load. Check the URL, internet connection, or CORS permissions on the remote server.'
-          );
-        }
-      });
+          if (isPlayingRef.current) {
+            video.play().catch(() => setIsPlaying(false));
+          }
+        });
+
+        hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, (_e, data) => {
+          if (loadSeq !== loadSeqRef.current) return;
+          const mapped: MediaAudioTrack[] = data.audioTracks.map((t, idx) => ({
+            id: `hls-audio-${t.id}`,
+            index: t.id,
+            label: t.name || t.lang || `Audio ${idx + 1}`,
+            language: t.lang,
+          }));
+          setAudioTracks(mapped);
+          setActiveAudioTrackId(`hls-audio-${hls.audioTrack}`);
+        });
+
+        hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_e, data) => {
+          if (loadSeq !== loadSeqRef.current) return;
+          const mapped: MediaSubtitleTrack[] = data.subtitleTracks.map((t, idx) => ({
+            id: `hls-sub-${t.id}`,
+            index: t.id,
+            label: t.name || t.lang || `Subtitle ${idx + 1}`,
+            language: t.lang,
+            source: 'hls',
+          }));
+          setSubtitleTracks(mapped);
+          if (hls.subtitleTrack >= 0) {
+            setActiveSubtitleTrackId(`hls-sub-${hls.subtitleTrack}`);
+          }
+        });
+
+        hls.on(Hls.Events.ERROR, (_event, data) => {
+          if (data.fatal && loadSeq === loadSeqRef.current) {
+            setIsBuffering(false);
+            setIsPlaying(false);
+            setMediaError(
+              'Stream failed to load. Check the URL, internet connection, or CORS permissions on the remote server.'
+            );
+          }
+        });
+      } else {
+        video.src = activeItem.url;
+        video.load();
+      }
+    };
+
+    const api = window.electronAPI;
+    if (api?.probeMedia) {
+      const probeTarget = activeItem.nativePath || activeItem.url;
+      void api
+        .probeMedia(probeTarget)
+        .then(async (probe) => {
+          if (loadSeq !== loadSeqRef.current) return;
+          if (!probe) {
+            if (isRtspOrRtmp) {
+              setIsBuffering(false);
+              setIsPlaying(false);
+              setMediaError('FFmpeg could not connect to this RTSP/RTMP stream.');
+              return;
+            }
+            loadDirectSource();
+            return;
+          }
+
+          setAudioTracks(probe.audioTracks);
+          if (probe.audioTracks.length > 0) {
+            setActiveAudioTrackId(probe.audioTracks[0].id);
+            remuxAudioIndexRef.current = probe.audioTracks[0].index;
+          }
+          setSubtitleTracks(probe.subtitleTracks);
+          setChapters(probe.chapters);
+
+          if (probe.duration > 0) {
+            setDuration(probe.duration);
+          }
+          if (probe.duration > 0 || (probe.width && probe.height) || probe.chapters.length > 0) {
+            setQueue((prev) =>
+              prev.map((item) =>
+                item.id === activeItem.id
+                  ? {
+                      ...item,
+                      duration: probe.duration > 0 ? probe.duration : item.duration,
+                      resolution:
+                        probe.width && probe.height
+                          ? `${probe.width}×${probe.height}`
+                          : item.resolution,
+                      chapters: probe.chapters.length > 0 ? probe.chapters : item.chapters,
+                    }
+                  : item
+              )
+            );
+          }
+
+          if (probe.needsRemux) {
+            const resumeStart =
+              settings.rememberPosition && !activeItem.isLive
+                ? getResumeTimeForItem(resumeMapRef.current, activeItem)
+                : 0;
+            const remuxUrl = await api.getRemuxStreamUrl({
+              source: probeTarget,
+              startSeconds: resumeStart,
+              audioStreamIndex: probe.audioTracks[0]?.index,
+              kind: activeItem.kind,
+            });
+            if (loadSeq !== loadSeqRef.current) return;
+
+            if (remuxUrl) {
+              usingRemuxRef.current = true;
+              remuxOffsetRef.current = resumeStart;
+              resumedItemIdRef.current = activeItem.id;
+              if (resumeStart > 0) {
+                setCurrentTime(resumeStart);
+                triggerOsd('info', 'Resumed', formatDuration(resumeStart));
+              }
+              video.src = remuxUrl;
+              video.load();
+              return;
+            }
+          }
+
+          loadDirectSource();
+        })
+        .catch(() => {
+          loadDirectSource();
+        });
     } else {
-      video.src = activeItem.url;
-      video.load();
+      loadDirectSource();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeItem?.id, activeItem?.url]);
@@ -412,35 +630,50 @@ export default function App() {
     setIsPlaying(true);
   }, [queue, activeId, currentTime]);
 
-  // Wire native <video> element events
+  // Wire native <video> element events + per-file resume timestamp saving/restoring
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
 
     const onTimeUpdate = () => {
       if (!activeItem) return;
-      const t = video.currentTime;
+      const t = usingRemuxRef.current ? remuxOffsetRef.current + video.currentTime : video.currentTime;
+      const totalDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : duration;
+
       if (shouldLoopAB(t, loopA, loopB) && loopA !== null) {
-        video.currentTime = loopA;
+        if (!usingRemuxRef.current) {
+          video.currentTime = loopA;
+        }
         setCurrentTime(loopA);
         return;
       }
       setCurrentTime(t);
+
+      const now = Date.now();
+      if (settings.rememberPosition && now - lastResumeWriteRef.current >= 1500) {
+        lastResumeWriteRef.current = now;
+        recordResumePosition(activeItem, t, totalDur);
+      }
     };
 
     const onLoadedMeta = () => {
       if (!activeItem) return;
       setIsBuffering(false);
-      if (Number.isFinite(video.duration) && video.duration > 0) {
-        setDuration(video.duration);
+      const videoDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+      const effectiveDur = usingRemuxRef.current ? duration || videoDur : videoDur || duration;
+
+      if (effectiveDur > 0 && effectiveDur !== duration) {
+        setDuration(effectiveDur);
+      }
+      if (videoDur > 0 || video.videoWidth > 0) {
         setQueue((prev) =>
           prev.map((item) =>
-            item.id === activeItem.id && item.duration === 0
+            item.id === activeItem.id
               ? {
                   ...item,
-                  duration: video.duration,
+                  duration: item.duration === 0 && effectiveDur > 0 ? effectiveDur : item.duration,
                   resolution:
-                    video.videoWidth > 0
+                    !item.resolution && video.videoWidth > 0
                       ? `${video.videoWidth}×${video.videoHeight}`
                       : item.resolution,
                 }
@@ -448,22 +681,51 @@ export default function App() {
           )
         );
       }
+
+      if (
+        settings.rememberPosition &&
+        !usingRemuxRef.current &&
+        resumedItemIdRef.current !== activeItem.id &&
+        effectiveDur > 8
+      ) {
+        resumedItemIdRef.current = activeItem.id;
+        const resumeSec = getResumeTimeForItem(resumeMapRef.current, activeItem);
+        if (resumeSec > 0 && resumeSec < effectiveDur - 3) {
+          video.currentTime = resumeSec;
+          setCurrentTime(resumeSec);
+          triggerOsd('info', 'Resumed', formatDuration(resumeSec));
+        }
+      }
+    };
+
+    const onPause = () => {
+      if (!activeItem) return;
+      const t = usingRemuxRef.current ? remuxOffsetRef.current + video.currentTime : video.currentTime;
+      const totalDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : duration;
+      recordResumePosition(activeItem, t, totalDur);
     };
 
     const onWaiting = () => setIsBuffering(true);
     const onPlaying = () => setIsBuffering(false);
-    const onEnded = () => handleNext();
+    const onEnded = () => {
+      if (activeItem && settings.rememberPosition) {
+        const totalDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : duration;
+        recordResumePosition(activeItem, totalDur, totalDur);
+      }
+      handleNext();
+    };
     const onError = () => {
       if (!activeItem) return;
       setIsBuffering(false);
       setIsPlaying(false);
       setMediaError(
-        'This format or stream could not be decoded in the current environment. Try MP4/WebM/MP3 or load it in the native Windows Electron desktop build.'
+        'This format or stream could not be decoded in the current environment. Try MP4/WebM/MP3 or load it in the native Windows desktop app.'
       );
     };
 
     video.addEventListener('timeupdate', onTimeUpdate);
     video.addEventListener('loadedmetadata', onLoadedMeta);
+    video.addEventListener('pause', onPause);
     video.addEventListener('waiting', onWaiting);
     video.addEventListener('playing', onPlaying);
     video.addEventListener('ended', onEnded);
@@ -472,12 +734,22 @@ export default function App() {
     return () => {
       video.removeEventListener('timeupdate', onTimeUpdate);
       video.removeEventListener('loadedmetadata', onLoadedMeta);
+      video.removeEventListener('pause', onPause);
       video.removeEventListener('waiting', onWaiting);
       video.removeEventListener('playing', onPlaying);
       video.removeEventListener('ended', onEnded);
       video.removeEventListener('error', onError);
     };
-  }, [activeItem, loopA, loopB, handleNext]);
+  }, [
+    activeItem,
+    duration,
+    loopA,
+    loopB,
+    settings.rememberPosition,
+    handleNext,
+    recordResumePosition,
+    triggerOsd,
+  ]);
 
   // Fullscreen listener
   useEffect(() => {
@@ -502,45 +774,175 @@ export default function App() {
   }, [activeItem, ensureContext]);
 
   const handleStop = useCallback(() => {
+    if (activeItem) {
+      recordResumePosition(activeItem, currentTime, duration);
+    }
     setIsPlaying(false);
     setCurrentTime(0);
+    remuxOffsetRef.current = 0;
     if (videoRef.current) {
       videoRef.current.pause();
-      videoRef.current.currentTime = 0;
+      if (!usingRemuxRef.current) {
+        videoRef.current.currentTime = 0;
+      }
     }
     showToast('Stopped');
-  }, [showToast]);
+  }, [activeItem, currentTime, duration, recordResumePosition, showToast]);
 
   const handleSeek = useCallback(
     (timeSeconds: number) => {
       const clamped = Math.max(0, Math.min(duration || 0, timeSeconds));
       setCurrentTime(clamped);
+      const chapter = findActiveChapter(chapters, clamped);
+      triggerOsd(
+        'seek',
+        chapter ? chapter.title : 'Seek',
+        `${formatDuration(clamped)} / ${formatDuration(duration)}`,
+        duration > 0 ? (clamped / duration) * 100 : undefined
+      );
+
+      if (usingRemuxRef.current && window.electronAPI && activeItem) {
+        const probeTarget = activeItem.nativePath || activeItem.url;
+        remuxOffsetRef.current = clamped;
+        setIsBuffering(true);
+        void window.electronAPI
+          .getRemuxStreamUrl({
+            source: probeTarget,
+            startSeconds: clamped,
+            audioStreamIndex: remuxAudioIndexRef.current,
+            kind: activeItem.kind,
+          })
+          .then((remuxUrl) => {
+            const video = videoRef.current;
+            if (!remuxUrl || !video) return;
+            video.src = remuxUrl;
+            video.load();
+            if (isPlayingRef.current) {
+              video.play().catch(() => setIsPlaying(false));
+            }
+          });
+        return;
+      }
+
       if (videoRef.current) {
         videoRef.current.currentTime = clamped;
       }
     },
-    [duration]
+    [duration, chapters, activeItem, triggerOsd]
   );
 
   const handleSetSpeed = useCallback(
     (rate: number) => {
       const clamped = Math.max(0.25, Math.min(4, Number(rate.toFixed(2))));
       setPlaybackRate(clamped);
-      showToast(`Speed ${clamped}×`);
+      triggerOsd('speed', 'Playback Speed', `${clamped}×`);
     },
-    [showToast]
+    [triggerOsd]
   );
 
   const handleShiftSubtitle = useCallback(
     (deltaMs: number) => {
       setSubtitleOffsetMs((prev) => {
         const next = prev + deltaMs;
-        showToast(`Subtitle sync: ${next > 0 ? `+${next}` : next} ms`);
+        triggerOsd('subtitle', 'Subtitle Sync', `${next > 0 ? `+${next}` : next} ms`);
         return next;
       });
     },
-    [showToast]
+    [triggerOsd]
   );
+
+  const handleSelectAudioTrack = useCallback(
+    (trackId: string) => {
+      const track = audioTracks.find((t) => t.id === trackId);
+      if (!track) return;
+      setActiveAudioTrackId(trackId);
+      triggerOsd('track', 'Audio Stream', track.label);
+
+      if (hlsRef.current) {
+        hlsRef.current.audioTrack = track.index;
+        return;
+      }
+
+      if (window.electronAPI && activeItem) {
+        remuxAudioIndexRef.current = track.index;
+        usingRemuxRef.current = true;
+        remuxOffsetRef.current = currentTime;
+        setIsBuffering(true);
+        void window.electronAPI
+          .getRemuxStreamUrl({
+            source: activeItem.nativePath || activeItem.url,
+            startSeconds: currentTime,
+            audioStreamIndex: track.index,
+            kind: activeItem.kind,
+          })
+          .then((remuxUrl) => {
+            const video = videoRef.current;
+            if (!remuxUrl || !video) return;
+            video.src = remuxUrl;
+            video.load();
+            if (isPlayingRef.current) {
+              video.play().catch(() => setIsPlaying(false));
+            }
+          });
+      }
+    },
+    [audioTracks, activeItem, currentTime, triggerOsd]
+  );
+
+  const handleSelectSubtitleTrack = useCallback(
+    async (trackId: string | null) => {
+      if (trackId === null) {
+        setActiveSubtitleTrackId(null);
+        setSettings((prev) => ({
+          ...prev,
+          subtitleStyle: { ...prev.subtitleStyle, enabled: false },
+        }));
+        if (hlsRef.current) {
+          hlsRef.current.subtitleTrack = -1;
+        }
+        triggerOsd('subtitle', 'Subtitles', 'Off');
+        return;
+      }
+
+      const track = subtitleTracks.find((t) => t.id === trackId);
+      if (!track) return;
+      setActiveSubtitleTrackId(trackId);
+      setSettings((prev) => ({
+        ...prev,
+        subtitleStyle: { ...prev.subtitleStyle, enabled: true },
+      }));
+
+      if (track.source === 'hls' && hlsRef.current) {
+        hlsRef.current.subtitleTrack = track.index;
+        triggerOsd('track', 'Subtitles', track.label);
+        return;
+      }
+
+      if (track.source === 'embedded' && window.electronAPI && activeItem) {
+        const srtText = await window.electronAPI.extractSubtitleTrack({
+          source: activeItem.nativePath || activeItem.url,
+          subtitleStreamIndex: track.index,
+        });
+        if (srtText) {
+          const cues = parseSubtitleText(srtText, `${track.label}.srt`);
+          setSubtitles(cues);
+          setSubtitleFileName(track.label);
+          setSubtitleOffsetMs(0);
+          triggerOsd('track', 'Subtitles', track.label);
+        } else {
+          showToast('Could not extract embedded subtitle track (bitmap subtitles need OCR)');
+        }
+        return;
+      }
+
+      triggerOsd('track', 'Subtitles', track.label);
+    },
+    [subtitleTracks, activeItem, showToast, triggerOsd]
+  );
+
+  const handleReorderQueue = useCallback((fromIndex: number, toIndex: number) => {
+    setQueue((prev) => reorderQueue(prev, fromIndex, toIndex));
+  }, []);
 
   const handleToggleFullscreen = useCallback(() => {
     if (document.fullscreenElement) {
@@ -549,6 +951,34 @@ export default function App() {
       rootRef.current?.requestFullscreen().catch(() => undefined);
     }
   }, []);
+
+  const handleToggleAlwaysOnTop = useCallback(() => {
+    setAlwaysOnTop((prev) => {
+      const next = !prev;
+      if (window.electronAPI?.setAlwaysOnTop) {
+        void window.electronAPI.setAlwaysOnTop(next);
+      }
+      triggerOsd('info', 'Always on Top', next ? 'Pinned' : 'Off');
+      return next;
+    });
+  }, [triggerOsd]);
+
+  const handleToggleMiniMode = useCallback(() => {
+    setMiniMode((prev) => {
+      const next = !prev;
+      if (next) {
+        setDrawerOpen(false);
+        setAlwaysOnTop(true);
+      } else {
+        setAlwaysOnTop(false);
+      }
+      if (window.electronAPI?.setMiniMode) {
+        void window.electronAPI.setMiniMode(next);
+      }
+      triggerOsd('info', 'Mini-Player', next ? 'Compact' : 'Standard');
+      return next;
+    });
+  }, [triggerOsd]);
 
   const handleTogglePiP = useCallback(() => {
     const video = videoRef.current;
@@ -584,7 +1014,7 @@ export default function App() {
   }, [activeItem, showToast]);
 
   const handleDownloadBuildKit = useCallback(async () => {
-    if (buildKitProgress !== null) return;
+    if (!showBuildKit || buildKitProgress !== null) return;
     setBuildKitProgress(0);
     try {
       const res = await fetch('/api/build-kit/info', {
@@ -666,7 +1096,7 @@ export default function App() {
     } finally {
       setBuildKitProgress(null);
     }
-  }, [buildKitProgress, showToast]);
+  }, [showBuildKit, buildKitProgress, showToast]);
 
   const ingestLocalFiles = useCallback(
     async (fileList: FileList | File[]) => {
@@ -689,8 +1119,21 @@ export default function App() {
               ...prev,
               subtitleStyle: { ...prev.subtitleStyle, enabled: true },
             }));
+            setSubtitleTracks((prev) => {
+              const filtered = prev.filter((t) => t.id !== 'external-file');
+              return [
+                {
+                  id: 'external-file',
+                  index: 0,
+                  label: `${file.name} (External)`,
+                  source: 'external',
+                },
+                ...filtered,
+              ];
+            });
+            setActiveSubtitleTrackId('external-file');
             loadedSubtitle = true;
-            showToast(`Loaded ${cues.length} subtitle cues`);
+            triggerOsd('subtitle', 'Subtitle Loaded', file.name);
           } else {
             showToast(`No valid cues found in ${file.name}`);
           }
@@ -744,7 +1187,7 @@ export default function App() {
         setDrawerTab('subtitles');
       }
     },
-    [showToast]
+    [showToast, triggerOsd]
   );
 
   const handleOpenLocalFiles = useCallback(async () => {
@@ -757,6 +1200,7 @@ export default function App() {
         kind: detectMediaKind(f.name),
         sourceType: 'local',
         url: `file://${f.path.replace(/\\/g, '/')}`,
+        nativePath: f.path,
         duration: 0,
         formatLabel: getFormatLabel(f.name),
         fileSize: formatFileSize(f.size),
@@ -780,14 +1224,31 @@ export default function App() {
         setSubtitles(cues);
         setSubtitleFileName(sub.name);
         setSubtitleOffsetMs(0);
+        setSettings((prev) => ({
+          ...prev,
+          subtitleStyle: { ...prev.subtitleStyle, enabled: true },
+        }));
+        setSubtitleTracks((prev) => {
+          const filtered = prev.filter((t) => t.id !== 'external-file');
+          return [
+            {
+              id: 'external-file',
+              index: 0,
+              label: `${sub.name} (External)`,
+              source: 'external',
+            },
+            ...filtered,
+          ];
+        });
+        setActiveSubtitleTrackId('external-file');
         setDrawerOpen(true);
         setDrawerTab('subtitles');
-        showToast(`Loaded ${cues.length} subtitle cues`);
+        triggerOsd('subtitle', 'Subtitle Loaded', sub.name);
       }
       return;
     }
     subtitleInputRef.current?.click();
-  }, [showToast]);
+  }, [triggerOsd]);
 
   const handlePlayStream = useCallback(
     (stream: CloudStream) => {
@@ -884,29 +1345,29 @@ export default function App() {
   const handleCycleRepeat = useCallback(() => {
     setRepeat((prev) => {
       const next: RepeatMode = prev === 'off' ? 'all' : prev === 'all' ? 'one' : 'off';
-      showToast(`Repeat: ${next === 'off' ? 'Off' : next === 'all' ? 'All' : 'One'}`);
+      triggerOsd('info', 'Repeat Mode', next === 'off' ? 'Off' : next === 'all' ? 'All' : 'One');
       return next;
     });
-  }, [showToast]);
+  }, [triggerOsd]);
 
   const handleCycleABLoop = useCallback(() => {
     if (loopA === null) {
       setLoopA(currentTime);
-      showToast(`Loop A set at ${currentTime.toFixed(1)}s`);
+      triggerOsd('info', 'Loop Point A', formatDuration(currentTime));
     } else if (loopB === null) {
       if (currentTime <= loopA + 0.5) {
         setLoopA(null);
-        showToast('Loop cleared');
+        triggerOsd('info', 'A–B Loop', 'Cleared');
       } else {
         setLoopB(currentTime);
-        showToast(`Loop A–B active`);
+        triggerOsd('info', 'A–B Loop', `${formatDuration(loopA)} → ${formatDuration(currentTime)}`);
       }
     } else {
       setLoopA(null);
       setLoopB(null);
-      showToast('Loop A–B cleared');
+      triggerOsd('info', 'A–B Loop', 'Cleared');
     }
-  }, [loopA, loopB, currentTime, showToast]);
+  }, [loopA, loopB, currentTime, triggerOsd]);
 
   // Global VLC-familiar keyboard shortcuts
   useEffect(() => {
@@ -938,13 +1399,22 @@ export default function App() {
         case 'm':
         case 'M':
           setMuted((m) => {
-            showToast(!m ? 'Muted' : 'Unmuted');
-            return !m;
+            const next = !m;
+            triggerOsd('mute', next ? 'Muted' : 'Unmuted', undefined, next ? 0 : (volume / 2) * 100);
+            return next;
           });
           break;
         case 'f':
         case 'F':
           handleToggleFullscreen();
+          break;
+        case 'w':
+        case 'W':
+          handleToggleMiniMode();
+          break;
+        case 't':
+        case 'T':
+          handleToggleAlwaysOnTop();
           break;
         case 'ArrowRight':
           e.preventDefault();
@@ -958,7 +1428,7 @@ export default function App() {
           e.preventDefault();
           setVolume((v) => {
             const next = Math.min(2, Number((v + 0.05).toFixed(2)));
-            showToast(`Volume ${Math.round(next * 100)}%`);
+            triggerOsd('volume', 'Volume', `${Math.round(next * 100)}%`, (next / 2) * 100);
             return next;
           });
           setMuted(false);
@@ -967,7 +1437,7 @@ export default function App() {
           e.preventDefault();
           setVolume((v) => {
             const next = Math.max(0, Number((v - 0.05).toFixed(2)));
-            showToast(`Volume ${Math.round(next * 100)}%`);
+            triggerOsd('volume', 'Volume', `${Math.round(next * 100)}%`, (next / 2) * 100);
             return next;
           });
           break;
@@ -1014,18 +1484,21 @@ export default function App() {
   }, [
     activeModal,
     currentTime,
+    volume,
     settings.seekStepSeconds,
     playbackRate,
     handleTogglePlay,
     handleStop,
     handleToggleFullscreen,
+    handleToggleMiniMode,
+    handleToggleAlwaysOnTop,
     handleSeek,
     handleShiftSubtitle,
     handleSetSpeed,
     handleCycleRepeat,
     handleNext,
     handleOpenLocalFiles,
-    showToast,
+    triggerOsd,
   ]);
 
   // Native window control actions (Electron IPC with clean Web Preview behavior)
@@ -1062,6 +1535,8 @@ export default function App() {
     <div
       ref={rootRef}
       data-playing={isPlaying ? 'true' : 'false'}
+      data-mini-mode={miniMode ? 'true' : 'false'}
+      data-always-on-top={alwaysOnTop ? 'true' : 'false'}
       onDragOver={(e) => {
         e.preventDefault();
         setIsDraggingFile(true);
@@ -1116,11 +1591,16 @@ export default function App() {
       <TitleBar
         currentTitle={activeItem?.title ?? ''}
         isMaximized={isMaximized}
+        miniMode={miniMode}
+        alwaysOnTop={alwaysOnTop}
+        showBuildKit={showBuildKit}
         buildKitSizeLabel={buildKitInfo?.ready ? buildKitInfo.sizeFormatted : ''}
         buildKitProgress={buildKitProgress}
         onMinimize={handleMinimize}
         onToggleMaximize={handleToggleMaximize}
         onClose={handleClose}
+        onToggleMiniMode={handleToggleMiniMode}
+        onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
         onOpenLocalFiles={() => void handleOpenLocalFiles()}
         onOpenSubtitleFile={() => void handleOpenSubtitleFile()}
         onDownloadBuildKit={() => void handleDownloadBuildKit()}
@@ -1138,11 +1618,17 @@ export default function App() {
         onShiftSubtitle={handleShiftSubtitle}
         onResetSubtitle={() => {
           setSubtitleOffsetMs(0);
-          showToast('Subtitle sync reset to 0 ms');
+          triggerOsd('subtitle', 'Subtitle Sync', '0 ms');
         }}
         onSetSpeed={handleSetSpeed}
         onSnapshot={handleSnapshot}
-        onToggleMute={() => setMuted((m) => !m)}
+        onToggleMute={() =>
+          setMuted((m) => {
+            const next = !m;
+            triggerOsd('mute', next ? 'Muted' : 'Unmuted', undefined, next ? 0 : (volume / 2) * 100);
+            return next;
+          })
+        }
       />
 
       {/* Main Split Workspace: Stage + Collapsible Side Drawer */}
@@ -1160,6 +1646,9 @@ export default function App() {
           videoFx={videoFx}
           showVisualizer={settings.showVisualizer}
           lightweightMode={settings.lightweightMode}
+          miniMode={miniMode}
+          stageOsd={stageOsd}
+          showBuildKit={showBuildKit}
           buildKitInfo={buildKitInfo}
           buildKitProgress={buildKitProgress}
           onTogglePlay={handleTogglePlay}
@@ -1170,7 +1659,7 @@ export default function App() {
         />
 
         <SidePanel
-          open={drawerOpen}
+          open={drawerOpen && !miniMode}
           isOverlay={displayProfile.autoOverlayDrawer}
           widthPx={displayProfile.drawerWidth}
           activeTab={drawerTab}
@@ -1178,7 +1667,11 @@ export default function App() {
           onClose={() => setDrawerOpen(false)}
           queue={queue}
           activeId={activeId}
+          resumeMap={resumeMap}
           onSelectMedia={(id) => {
+            if (activeItem) {
+              recordResumePosition(activeItem, currentTime, duration);
+            }
             setActiveId(id);
             setIsPlaying(true);
           }}
@@ -1192,6 +1685,7 @@ export default function App() {
               return next;
             });
           }}
+          onReorderQueue={handleReorderQueue}
           onClearQueue={() => {
             setQueue([]);
             setActiveId(null);
@@ -1210,7 +1704,7 @@ export default function App() {
           onSyncCueToNow={(cueStartMs) => {
             const offset = calculateSyncOffsetMs(cueStartMs, currentTime * 1000);
             setSubtitleOffsetMs(offset);
-            showToast(`Synced cue to playhead (${offset > 0 ? `+${offset}` : offset} ms)`);
+            triggerOsd('subtitle', 'Synced Cue', `${offset > 0 ? `+${offset}` : offset} ms`);
           }}
           onUpdateSubtitleStyle={handleUpdateSubtitleStyle}
           onSeekToSeconds={handleSeek}
@@ -1257,8 +1751,16 @@ export default function App() {
         subtitleOffsetMs={subtitleOffsetMs}
         isFullscreen={isFullscreen}
         drawerOpen={drawerOpen}
-        compact={displayProfile.compactTransport}
+        compact={displayProfile.compactTransport || miniMode}
         canPiP={canPiP}
+        chapters={chapters}
+        audioTracks={audioTracks}
+        activeAudioTrackId={activeAudioTrackId}
+        subtitleTracks={subtitleTracks}
+        activeSubtitleTrackId={activeSubtitleTrackId}
+        onSelectAudioTrack={handleSelectAudioTrack}
+        onSelectSubtitleTrack={(id) => void handleSelectSubtitleTrack(id)}
+        onLoadSubtitleFile={() => void handleOpenSubtitleFile()}
         onTogglePlay={handleTogglePlay}
         onStop={handleStop}
         onPrevious={handlePrevious}
@@ -1267,15 +1769,24 @@ export default function App() {
         onVolumeChange={(v) => {
           setVolume(v);
           if (v > 0 && muted) setMuted(false);
+          triggerOsd('volume', 'Volume', `${Math.round(v * 100)}%`, (v / 2) * 100);
         }}
-        onToggleMute={() => setMuted((m) => !m)}
+        onToggleMute={() =>
+          setMuted((m) => {
+            const next = !m;
+            triggerOsd('mute', next ? 'Muted' : 'Unmuted', undefined, next ? 0 : (volume / 2) * 100);
+            return next;
+          })
+        }
         onSetSpeed={handleSetSpeed}
         onCycleRepeat={handleCycleRepeat}
         onToggleShuffle={() => setShuffle((s) => !s)}
         onCycleABLoop={handleCycleABLoop}
-        onToggleSubtitles={() =>
-          handleUpdateSubtitleStyle({ enabled: !settings.subtitleStyle.enabled })
-        }
+        onToggleSubtitles={() => {
+          const next = !settings.subtitleStyle.enabled;
+          handleUpdateSubtitleStyle({ enabled: next });
+          triggerOsd('subtitle', 'Subtitles', next ? 'On' : 'Off');
+        }}
         onOpenVideoFx={() => setActiveModal('videoFx')}
         onTogglePiP={handleTogglePiP}
         onToggleFullscreen={handleToggleFullscreen}
@@ -1301,6 +1812,7 @@ export default function App() {
         }}
         onConnectStream={handleConnectStreamFromModal}
         onImportM3uFile={() => m3uInputRef.current?.click()}
+        showBuildKit={showBuildKit}
         buildKitInfo={buildKitInfo}
         buildKitProgress={buildKitProgress}
         onDownloadBuildKit={() => void handleDownloadBuildKit()}

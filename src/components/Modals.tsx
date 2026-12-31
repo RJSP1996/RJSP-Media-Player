@@ -37,6 +37,7 @@ interface ModalsProps {
   onResetVideoFx: () => void;
   onConnectStream: (stream: CloudStream, playNow: boolean) => void;
   onImportM3uFile: () => void;
+  showBuildKit: boolean;
   buildKitInfo: BuildKitInfoResponse | null;
   buildKitProgress: number | null;
   onDownloadBuildKit: () => void;
@@ -95,6 +96,7 @@ export function Modals({
   onResetVideoFx,
   onConnectStream,
   onImportM3uFile,
+  showBuildKit,
   buildKitInfo,
   buildKitProgress,
   onDownloadBuildKit,
@@ -621,17 +623,19 @@ export function Modals({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onDownloadBuildKit}
-          disabled={buildKitProgress !== null}
-          className="btn-press mt-4 flex w-full items-center justify-center gap-2 rounded-lg bg-[var(--accent)] px-4 py-2 text-[12.5px] font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-hover)] disabled:opacity-75"
-        >
-          <Download className="h-4 w-4" />
-          {buildKitProgress !== null
-            ? `Downloading Build Kit ZIP... ${buildKitProgress}%`
-            : `Download Windows Build Kit ZIP${buildKitInfo?.ready ? ` (${buildKitInfo.sizeFormatted})` : ''}`}
-        </button>
+        {showBuildKit && (
+          <button
+            type="button"
+            onClick={onDownloadBuildKit}
+            disabled={buildKitProgress !== null}
+            className="btn-press mt-4 flex w-full items-center justify-center gap-2 rounded-lg bg-[var(--accent)] px-4 py-2 text-[12.5px] font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-hover)] disabled:opacity-75"
+          >
+            <Download className="h-4 w-4" />
+            {buildKitProgress !== null
+              ? `Downloading Build Kit ZIP... ${buildKitProgress}%`
+              : `Download Windows Build Kit ZIP${buildKitInfo?.ready ? ` (${buildKitInfo.sizeFormatted})` : ''}`}
+          </button>
+        )}
       </div>
     </ModalFrame>
   );

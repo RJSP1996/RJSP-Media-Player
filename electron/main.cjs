@@ -10,6 +10,7 @@
 const { app, BrowserWindow, dialog, ipcMain, protocol, screen, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
+const { FfmpegEngine } = require('./ffmpeg.cjs');
 
 const VERSION_MANIFEST = JSON.parse(
   fs.readFileSync(path.join(__dirname, '..', 'version.json'), 'utf8')
@@ -52,6 +53,10 @@ protocol.registerSchemesAsPrivileged([
 
 /** @type {BrowserWindow | null} */
 let mainWindow = null;
+let savedNormalBoundsBeforeMini = null;
+let isMiniMode = false;
+const ffmpegEngine = new FfmpegEngine();
+let pendingStartupFiles = process.argv.slice(1).filter((a) => !a.startsWith('-') && fs.existsSync(a));
 
 function clampToWorkArea(bounds, workArea, minWidth = 860, minHeight = 560) {
   const effectiveMinW = Math.min(minWidth, workArea.width);
@@ -172,6 +177,14 @@ function createWindow() {
     mainWindow.show();
   });
 
+  mainWindow.webContents.on('did-finish-load', () => {
+    if (pendingStartupFiles.length > 0 && mainWindow && !mainWindow.isDestroyed()) {
+      const files = [...pendingStartupFiles];
+      pendingStartupFiles = [];
+      mainWindow.webContents.send('rjsp:open-files', files);
+    }
+  });
+
   mainWindow.on('maximize', () => {
     mainWindow?.webContents.send('rjsp:maximized-change', true);
     saveWindowState();
@@ -182,9 +195,15 @@ function createWindow() {
     saveWindowState();
   });
 
-  mainWindow.on('resize', saveWindowState);
-  mainWindow.on('move', saveWindowState);
-  mainWindow.on('close', saveWindowState);
+  mainWindow.on('resize', () => {
+    if (!isMiniMode) saveWindowState();
+  });
+  mainWindow.on('move', () => {
+    if (!isMiniMode) saveWindowState();
+  });
+  mainWindow.on('close', () => {
+    if (!isMiniMode) saveWindowState();
+  });
 
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -261,7 +280,12 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
+  ffmpegEngine.shutdown();
   if (process.platform !== 'darwin') app.quit();
+});
+
+app.on('before-quit', () => {
+  ffmpegEngine.shutdown();
 });
 
 // Secure IPC handlers
@@ -291,6 +315,64 @@ ipcMain.handle('rjsp:get-version', () => {
   return `${VERSION_MANIFEST.displayVersion} (Build Kit ${VERSION_MANIFEST.buildKitVersion})`;
 });
 
+ipcMain.handle('rjsp:set-always-on-top', (_event, enabled) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  const flag = Boolean(enabled);
+  mainWindow.setAlwaysOnTop(flag, 'floating');
+  return mainWindow.isAlwaysOnTop();
+});
+
+ipcMain.handle('rjsp:set-mini-mode', (_event, enabled) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  const nextMini = Boolean(enabled);
+  if (nextMini === isMiniMode) return isMiniMode;
+
+  if (nextMini) {
+    if (mainWindow.isMaximized()) mainWindow.unmaximize();
+    savedNormalBoundsBeforeMini = mainWindow.getBounds();
+    isMiniMode = true;
+    mainWindow.setMinimumSize(360, 220);
+    const display = screen.getDisplayMatching(savedNormalBoundsBeforeMini);
+    const work = display.workArea;
+    const miniW = Math.min(460, work.width);
+    const miniH = Math.min(280, work.height);
+    const x = work.x + Math.max(0, work.width - miniW - 24);
+    const y = work.y + Math.max(0, work.height - miniH - 24);
+    mainWindow.setBounds({ x, y, width: miniW, height: miniH });
+    mainWindow.setAlwaysOnTop(true, 'floating');
+  } else {
+    isMiniMode = false;
+    mainWindow.setAlwaysOnTop(false);
+    mainWindow.setMinimumSize(720, 480);
+    if (savedNormalBoundsBeforeMini) {
+      const display = screen.getDisplayMatching(savedNormalBoundsBeforeMini);
+      const clamped = clampToWorkArea(savedNormalBoundsBeforeMini, display.workArea);
+      mainWindow.setBounds(clamped);
+      savedNormalBoundsBeforeMini = null;
+    }
+  }
+  return isMiniMode;
+});
+
+ipcMain.handle('rjsp:ffmpeg-status', async () => {
+  if (!ffmpegEngine.isAvailable()) return { available: false, port: 0 };
+  const port = await ffmpegEngine.ensureServer().catch(() => 0);
+  return { available: port > 0, port };
+});
+
+ipcMain.handle('rjsp:probe-media', async (_event, source) => {
+  return ffmpegEngine.probeMedia(source);
+});
+
+ipcMain.handle('rjsp:get-remux-url', async (_event, opts) => {
+  return ffmpegEngine.getRemuxUrl(opts || {});
+});
+
+ipcMain.handle('rjsp:extract-subtitle', async (_event, opts) => {
+  if (!opts || typeof opts.source !== 'string') return null;
+  return ffmpegEngine.extractSubtitleSrt(opts.source, opts.subtitleStreamIndex);
+});
+
 ipcMain.handle('rjsp:open-media-dialog', async () => {
   if (!mainWindow) return [];
   const res = await dialog.showOpenDialog(mainWindow, {
@@ -300,8 +382,9 @@ ipcMain.handle('rjsp:open-media-dialog', async () => {
       {
         name: 'Video & Audio Files',
         extensions: [
-          'mp4', 'm4v', 'mkv', 'webm', 'mov', 'avi', 'flv', 'wmv', 'ogv', 'ts', 'm2ts',
-          'mp3', 'flac', 'wav', 'ogg', 'opus', 'aac', 'm4a', 'wma', 'm3u', 'm3u8',
+          'mp4', 'm4v', 'mkv', 'webm', 'mov', 'avi', 'flv', 'wmv', 'ogv', 'ts', 'mts', 'm2ts',
+          'mpg', 'mpeg', '3gp', 'vob', 'mp3', 'flac', 'wav', 'ogg', 'opus', 'aac', 'm4a', 'wma',
+          'ac3', 'dts', 'aiff', 'alac', 'm3u', 'm3u8',
         ],
       },
       { name: 'All Files', extensions: ['*'] },

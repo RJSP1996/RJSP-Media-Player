@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Minus, Square, Copy, X, Download } from 'lucide-react';
+import { Minus, Square, Copy, X, Download, Pin, PinOff, PanelBottomClose } from 'lucide-react';
 import { APP_ICON_URL } from '../data/seed';
 import type { ActiveModal, DrawerTab } from '../types/media';
 
@@ -13,11 +13,16 @@ interface MenuEntry {
 interface TitleBarProps {
   currentTitle: string;
   isMaximized: boolean;
+  miniMode: boolean;
+  alwaysOnTop: boolean;
+  showBuildKit: boolean;
   buildKitSizeLabel: string;
   buildKitProgress: number | null;
   onMinimize: () => void;
   onToggleMaximize: () => void;
   onClose: () => void;
+  onToggleMiniMode: () => void;
+  onToggleAlwaysOnTop: () => void;
   onOpenLocalFiles: () => void;
   onOpenSubtitleFile: () => void;
   onDownloadBuildKit: () => void;
@@ -39,11 +44,16 @@ interface TitleBarProps {
 export function TitleBar({
   currentTitle,
   isMaximized,
+  miniMode,
+  alwaysOnTop,
+  showBuildKit,
   buildKitSizeLabel,
   buildKitProgress,
   onMinimize,
   onToggleMaximize,
   onClose,
+  onToggleMiniMode,
+  onToggleAlwaysOnTop,
   onOpenLocalFiles,
   onOpenSubtitleFile,
   onDownloadBuildKit,
@@ -87,8 +97,10 @@ export function TitleBar({
       { label: 'Open Local Media...', shortcut: 'O', action: onOpenLocalFiles },
       { label: 'Open Cloud Stream...', action: () => onOpenModal('stream') },
       { label: 'Load Subtitle File...', action: onOpenSubtitleFile, divider: true },
-      { label: 'Download Windows Build Kit (.zip)', action: onDownloadBuildKit, divider: true },
-      { label: 'Supported Formats', action: () => onOpenModal('formats') },
+      ...(showBuildKit
+        ? [{ label: 'Download Windows Build Kit (.zip)', action: onDownloadBuildKit, divider: true }]
+        : []),
+      { label: 'Supported Formats', action: () => onOpenModal('formats'), divider: !showBuildKit },
       { label: 'Preferences...', action: () => onOpenModal('settings'), divider: true },
     ],
     Playback: [
@@ -119,12 +131,21 @@ export function TitleBar({
     ],
     View: [
       { label: 'Toggle Side Panel', shortcut: 'P', action: onToggleDrawer },
-      { label: 'Queue & Library', action: () => onOpenDrawerTab('queue') },
+      { label: miniMode ? 'Exit Mini-Player' : 'Mini-Player Mode', shortcut: 'W', action: onToggleMiniMode },
+      { label: alwaysOnTop ? 'Disable Always on Top' : 'Always on Top', shortcut: 'T', action: onToggleAlwaysOnTop, divider: true },
+      { label: 'Queue & Library', action: () => onOpenDrawerTab('queue'), divider: true },
       { label: 'Cloud Streams', action: () => onOpenDrawerTab('cloud') },
     ],
     Help: [
-      { label: 'Download Windows Build Kit (.zip)', action: onDownloadBuildKit },
-      { label: 'Keyboard Shortcuts', shortcut: '?', action: () => onOpenModal('shortcuts'), divider: true },
+      ...(showBuildKit
+        ? [{ label: 'Download Windows Build Kit (.zip)', action: onDownloadBuildKit }]
+        : []),
+      {
+        label: 'Keyboard Shortcuts',
+        shortcut: '?',
+        action: () => onOpenModal('shortcuts'),
+        divider: showBuildKit,
+      },
       { label: 'Supported Formats', action: () => onOpenModal('formats') },
       { label: 'About RJSP Media Player', action: () => onOpenModal('about'), divider: true },
     ],
@@ -159,7 +180,7 @@ export function TitleBar({
         <nav
           ref={menuContainerRef}
           aria-label="Application menus"
-          className="app-no-drag relative hidden md:flex items-center"
+          className={`app-no-drag relative ${miniMode ? 'hidden' : 'hidden md:flex'} items-center`}
         >
           {menuNames.map((name) => {
             const isOpen = openMenu === name;
@@ -223,35 +244,67 @@ export function TitleBar({
         <span className="truncate text-[12px] text-[#838a98]">{currentTitle}</span>
       </div>
 
-      {/* Right: Build Kit Download + Native Window Controls */}
+      {/* Right: Pin / Mini-Player / Build Kit Download + Native Window Controls */}
       <div className="app-no-drag flex h-full shrink-0 items-center">
+        {showBuildKit && !miniMode && (
+          <button
+            type="button"
+            onClick={onDownloadBuildKit}
+            disabled={buildKitProgress !== null}
+            aria-label="Download Windows Build Kit ZIP"
+            className="btn-press mr-1.5 flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[#26292f] px-2.5 text-[11.5px] font-medium text-[#e8ebf0] hover:bg-[#31353d] disabled:opacity-75 whitespace-nowrap shrink-0"
+          >
+            <Download className="h-3.5 w-3.5 text-[var(--accent)]" />
+            <span>
+              {buildKitProgress !== null ? (
+                `Downloading ${buildKitProgress}%`
+              ) : (
+                <>
+                  Build Kit
+                  {buildKitSizeLabel ? (
+                    <span className="hidden sm:inline"> · {buildKitSizeLabel}</span>
+                  ) : null}
+                </>
+              )}
+            </span>
+          </button>
+        )}
+
         <button
           type="button"
-          onClick={onDownloadBuildKit}
-          disabled={buildKitProgress !== null}
-          aria-label="Download Windows Build Kit ZIP"
-          className="btn-press mr-2 flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[#26292f] px-2.5 text-[11.5px] font-medium text-[#e8ebf0] hover:bg-[#31353d] disabled:opacity-75 whitespace-nowrap shrink-0"
+          onClick={onToggleAlwaysOnTop}
+          aria-label={alwaysOnTop ? 'Disable always on top' : 'Always on top'}
+          aria-pressed={alwaysOnTop}
+          title={alwaysOnTop ? 'Pinned on top (T)' : 'Always on top (T)'}
+          className={`btn-press ${miniMode ? 'flex' : 'hidden sm:flex'} h-full w-9 items-center justify-center ${
+            alwaysOnTop
+              ? 'text-[var(--accent)] bg-[var(--accent-muted)]'
+              : 'text-[#a8adb8] hover:bg-white/[0.08] hover:text-white'
+          }`}
         >
-          <Download className="h-3.5 w-3.5 text-[var(--accent)]" />
-          <span>
-            {buildKitProgress !== null ? (
-              `Downloading ${buildKitProgress}%`
-            ) : (
-              <>
-                Build Kit
-                {buildKitSizeLabel ? (
-                  <span className="hidden sm:inline"> · {buildKitSizeLabel}</span>
-                ) : null}
-              </>
-            )}
-          </span>
+          {alwaysOnTop ? <Pin className="h-3.5 w-3.5" /> : <PinOff className="h-3.5 w-3.5 opacity-80" />}
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleMiniMode}
+          aria-label={miniMode ? 'Exit mini-player mode' : 'Enter mini-player mode'}
+          aria-pressed={miniMode}
+          title={miniMode ? 'Restore full player (W)' : 'Mini-Player Mode (W)'}
+          className={`btn-press ${miniMode ? 'flex' : 'hidden sm:flex'} h-full w-9 items-center justify-center ${
+            miniMode
+              ? 'text-[var(--accent)] bg-[var(--accent-muted)]'
+              : 'text-[#a8adb8] hover:bg-white/[0.08] hover:text-white'
+          }`}
+        >
+          <PanelBottomClose className="h-3.5 w-3.5" />
         </button>
 
         <button
           type="button"
           onClick={onMinimize}
           aria-label="Minimize window"
-          className="btn-press flex h-full w-11 items-center justify-center text-[#a8adb8] hover:bg-white/[0.08] hover:text-white"
+          className="btn-press flex h-full w-9 sm:w-11 items-center justify-center text-[#a8adb8] hover:bg-white/[0.08] hover:text-white"
         >
           <Minus className="h-3.5 w-3.5" strokeWidth={1.75} />
         </button>
@@ -259,7 +312,7 @@ export function TitleBar({
           type="button"
           onClick={onToggleMaximize}
           aria-label={isMaximized ? 'Restore window' : 'Maximize window'}
-          className="btn-press flex h-full w-11 items-center justify-center text-[#a8adb8] hover:bg-white/[0.08] hover:text-white"
+          className="btn-press flex h-full w-9 sm:w-11 items-center justify-center text-[#a8adb8] hover:bg-white/[0.08] hover:text-white"
         >
           {isMaximized ? (
             <Copy className="h-3 w-3 -scale-x-100" strokeWidth={1.75} />
@@ -271,7 +324,7 @@ export function TitleBar({
           type="button"
           onClick={onClose}
           aria-label="Close window"
-          className="btn-press flex h-full w-11 items-center justify-center text-[#a8adb8] hover:bg-[#c42b1c] hover:text-white"
+          className="btn-press flex h-full w-9 sm:w-11 items-center justify-center text-[#a8adb8] hover:bg-[#c42b1c] hover:text-white"
         >
           <X className="h-3.5 w-3.5" strokeWidth={1.75} />
         </button>
