@@ -26,7 +26,7 @@ function formatMegabytes(bytes: number): string {
 function getBuildKitLocation() {
   const manifest = readVersionManifest();
   const displayVer = manifest.displayVersion || '1.0';
-  const filename = `RJSP-Medial-Player-Build-Kit-v${displayVer}-win64.zip`;
+  const filename = `RJSP-Media-Player-Build-Kit-v${displayVer}-win64.zip`;
   const fullPath = path.join(ROOT_DIR, 'build-kit', filename);
   return { manifest, filename, fullPath };
 }
@@ -211,7 +211,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`RJSP Medial Player server listening on http://0.0.0.0:${PORT}`);
+    console.log(`RJSP Media Player server listening on http://0.0.0.0:${PORT}`);
   });
 }
 

@@ -1,4 +1,4 @@
-# RJSP Medial Player — Windows Desktop Build Kit (v1.0)
+# RJSP Media Player — Windows Desktop Build Kit (v1.0)
 
 Made by: **(RJSP) Rodney Jan S. Parian**
 
@@ -17,9 +17,9 @@ This synchronizes `version.json`, `package.json`, and `electron-builder.yml`.
 
 ## Building the Windows Installer (`.exe`)
 ### Option A — Self-Contained Offline Build Kit (Zero Extra Downloads)
-Extract the downloaded `RJSP-Medial-Player-Build-Kit-v1.0-win64.zip` and double-click **`BUILD-INSTALLER.bat`** (or run `scripts\build-installer.bat`).
+Extract the downloaded `RJSP-Media-Player-Build-Kit-v1.0-win64.zip` and double-click **`BUILD-INSTALLER.bat`** (or run `scripts\build-installer.bat`).
 It uses the bundled Windows Electron runtime, DLLs (`ffmpeg.dll`, `d3dcompiler_47.dll`, `libEGL.dll`, `libGLESv2.dll`, `vk_swiftshader.dll`, `vulkan-1.dll`), `rcedit-x64.exe`, `build/icons/icon.ico`, `dist/`, and `tools/nsis/makensis.exe` to produce:
-`release\v1.0\RJSP-Medial-Player-Setup-v1.0-x64.exe`
+`release\v1.0\RJSP-Media-Player-Setup-v1.0-x64.exe`
 
 ### Option B — Full Rebuild from Source via Node.js & electron-builder
 Run the automated Build Kit script on Windows (requires Node.js 20+):
@@ -34,7 +34,7 @@ npm install --no-save sharp electron electron-builder
 node scripts/generate-icons.mjs
 npx electron-builder --win nsis --x64 --config electron-builder.yml
 ```
-The installer is output to `release/v1.0/RJSP-Medial-Player-Setup-v1.0-x64.exe`.
+The installer is output to `release/v1.0/RJSP-Media-Player-Setup-v1.0-x64.exe`.
 
 ## Testing the Native Electron Window Locally
 ```bash

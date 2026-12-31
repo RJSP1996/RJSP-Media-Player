@@ -1,12 +1,12 @@
 @echo off
 setlocal enabledelayedexpansion
-title RJSP Medial Player - Development Build Script
+title RJSP Media Player - Development Build Script
 
 set "NO_PAUSE=0"
 if /I "%~1"=="--no-pause" set "NO_PAUSE=1"
 
 echo ========================================================
-echo  RJSP Medial Player - Windows Desktop Build Kit
+echo  RJSP Media Player - Windows Desktop Build Kit
 echo  Made by: (RJSP) Rodney Jan S. Parian
 echo ========================================================
 echo.

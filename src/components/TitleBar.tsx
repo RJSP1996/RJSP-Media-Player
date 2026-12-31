@@ -126,7 +126,7 @@ export function TitleBar({
       { label: 'Download Windows Build Kit (.zip)', action: onDownloadBuildKit },
       { label: 'Keyboard Shortcuts', shortcut: '?', action: () => onOpenModal('shortcuts'), divider: true },
       { label: 'Supported Formats', action: () => onOpenModal('formats') },
-      { label: 'About RJSP Medial Player', action: () => onOpenModal('about'), divider: true },
+      { label: 'About RJSP Media Player', action: () => onOpenModal('about'), divider: true },
     ],
   };
 
@@ -143,16 +143,16 @@ export function TitleBar({
           type="button"
           onClick={() => onOpenModal('about')}
           className="app-no-drag btn-press flex min-w-0 items-center gap-2.5 pl-3 pr-2.5 h-10 hover:bg-white/[0.04]"
-          aria-label="About RJSP Medial Player"
+          aria-label="About RJSP Media Player"
         >
           <img
             src={APP_ICON_URL}
-            alt="RJSP Medial Player 3D icon"
+            alt="RJSP Media Player 3D icon"
             referrerPolicy="no-referrer"
             className="h-6 w-6 shrink-0 rounded-[6px] object-cover ring-1 ring-white/15"
           />
           <span className="truncate whitespace-nowrap text-[13px] font-semibold tracking-normal text-[#f1f2f4]">
-            RJSP Medial Player
+            RJSP Media Player
           </span>
         </button>
 

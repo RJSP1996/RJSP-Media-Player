@@ -190,7 +190,7 @@ export function PlayerStage({
         <div className="flex max-w-lg flex-col items-center justify-center px-6 text-center">
           <img
             src={APP_ICON_URL}
-            alt="RJSP Medial Player 3D icon"
+            alt="RJSP Media Player 3D icon"
             referrerPolicy="no-referrer"
             className="mb-5 h-20 w-20 rounded-2xl object-cover shadow-2xl shadow-black/60 ring-1 ring-white/15"
           />

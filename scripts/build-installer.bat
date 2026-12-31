@@ -1,12 +1,12 @@
 @echo off
 setlocal enabledelayedexpansion
-title RJSP Medial Player - Windows Installer Builder
+title RJSP Media Player - Windows Installer Builder
 
 set "NO_PAUSE=0"
 if /I "%~1"=="--no-pause" set "NO_PAUSE=1"
 
 echo ========================================================================
-echo  RJSP Medial Player - Self-Contained Windows Installer Builder
+echo  RJSP Media Player - Self-Contained Windows Installer Builder
 echo  Made by: (RJSP) Rodney Jan S. Parian
 echo ========================================================================
 echo.
@@ -25,7 +25,7 @@ if "!ROOT_DIR!"=="" (
   echo [ERROR] Could not locate Build Kit root folder ^(version.json not found^).
   echo.
   echo If you opened the ZIP file inside Windows Explorer without extracting it:
-  echo   1. Right-click RJSP-Medial-Player-Build-Kit-v1.0-win64.zip
+  echo   1. Right-click RJSP-Media-Player-Build-Kit-v1.0-win64.zip
   echo   2. Click "Extract All..." and extract to a normal folder
   echo   3. Double-click BUILD-INSTALLER.bat inside the extracted folder
   goto :fail
@@ -86,7 +86,7 @@ echo [2/4] Staging self-contained Windows application files...
 if exist "build-staging\win-unpacked" (
   rmdir /s /q "build-staging\win-unpacked"
   if exist "build-staging\win-unpacked" (
-    echo [ERROR] Could not clean build-staging\win-unpacked. Close any running RJSP Medial Player or Explorer window using it and retry.
+    echo [ERROR] Could not clean build-staging\win-unpacked. Close any running RJSP Media Player or Explorer window using it and retry.
     goto :fail
   )
 )
@@ -140,19 +140,19 @@ if not exist "build-staging\win-unpacked\electron.exe" (
   echo [ERROR] electron.exe missing after runtime copy.
   goto :fail
 )
-ren "build-staging\win-unpacked\electron.exe" "RJSP Medial Player.exe"
+ren "build-staging\win-unpacked\electron.exe" "RJSP Media Player.exe"
 if errorlevel 1 (
-  echo [ERROR] Failed to rename electron.exe to RJSP Medial Player.exe.
+  echo [ERROR] Failed to rename electron.exe to RJSP Media Player.exe.
   goto :fail
 )
 
 if exist "tools\rcedit-x64.exe" (
-  "tools\rcedit-x64.exe" "build-staging\win-unpacked\RJSP Medial Player.exe" ^
+  "tools\rcedit-x64.exe" "build-staging\win-unpacked\RJSP Media Player.exe" ^
     --set-icon "build\icons\icon.ico" ^
     --set-file-version "!SEM_VER!" ^
     --set-product-version "!SEM_VER!" ^
-    --set-version-string "ProductName" "RJSP Medial Player" ^
-    --set-version-string "FileDescription" "RJSP Medial Player" ^
+    --set-version-string "ProductName" "RJSP Media Player" ^
+    --set-version-string "FileDescription" "RJSP Media Player" ^
     --set-version-string "CompanyName" "(RJSP) Rodney Jan S. Parian" ^
     --set-version-string "LegalCopyright" "Copyright (c) 2026 (RJSP) Rodney Jan S. Parian"
   if errorlevel 1 (
@@ -173,7 +173,7 @@ if errorlevel 1 (
   goto :fail
 )
 
-set "INSTALLER_PATH=release\v!DISPLAY_VER!\RJSP-Medial-Player-Setup-v!DISPLAY_VER!-x64.exe"
+set "INSTALLER_PATH=release\v!DISPLAY_VER!\RJSP-Media-Player-Setup-v!DISPLAY_VER!-x64.exe"
 if not exist "!INSTALLER_PATH!" (
   echo [ERROR] Expected installer was not generated at "!INSTALLER_PATH!".
   goto :fail

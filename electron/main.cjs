@@ -1,5 +1,5 @@
 /**
- * RJSP Medial Player — Native Windows Electron Main Process
+ * RJSP Media Player — Native Windows Electron Main Process
  * Made by: (RJSP) Rodney Jan S. Parian
  *
  * Loads the EXACT same React + Tailwind UI build (dist/) used in Web Preview
@@ -15,7 +15,7 @@ const VERSION_MANIFEST = JSON.parse(
   fs.readFileSync(path.join(__dirname, '..', 'version.json'), 'utf8')
 );
 
-const APP_TITLE = VERSION_MANIFEST.appName || 'RJSP Medial Player';
+const APP_TITLE = VERSION_MANIFEST.appName || 'RJSP Media Player';
 const DIST_DIR = path.join(__dirname, '..', 'dist');
 const ICON_ICO = path.join(__dirname, '..', 'build', 'icons', 'icon.ico');
 const ICON_PNG = path.join(__dirname, '..', 'build', 'icons', 'icon-256.png');
@@ -223,7 +223,7 @@ if (!gotLock) {
 }
 
 app.whenReady().then(() => {
-  app.setAppUserModelId('com.rjsp.medialplayer');
+  app.setAppUserModelId('com.rjsp.mediaplayer');
 
   // Serve built React UI identically to Web Preview via secure local protocol
   protocol.handle('rjsp-app', (request) => {
@@ -294,7 +294,7 @@ ipcMain.handle('rjsp:get-version', () => {
 ipcMain.handle('rjsp:open-media-dialog', async () => {
   if (!mainWindow) return [];
   const res = await dialog.showOpenDialog(mainWindow, {
-    title: 'Open Media Files — RJSP Medial Player',
+    title: 'Open Media Files — RJSP Media Player',
     properties: ['openFile', 'multiSelections'],
     filters: [
       {
@@ -319,7 +319,7 @@ ipcMain.handle('rjsp:open-media-dialog', async () => {
 ipcMain.handle('rjsp:open-subtitle-dialog', async () => {
   if (!mainWindow) return null;
   const res = await dialog.showOpenDialog(mainWindow, {
-    title: 'Load Subtitle Track — RJSP Medial Player',
+    title: 'Load Subtitle Track — RJSP Media Player',
     properties: ['openFile'],
     filters: [{ name: 'Subtitles', extensions: ['srt', 'vtt', 'ass', 'ssa'] }],
   });

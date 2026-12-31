@@ -25,7 +25,7 @@ const nsisToolDir = path.join(cacheDir, 'tools', 'nsis');
 const rceditPath = path.join(cacheDir, 'tools', 'rcedit-x64.exe');
 
 const outDir = path.join(root, 'build-kit');
-const zipFilename = `RJSP-Medial-Player-Build-Kit-v${displayVersion}-win64.zip`;
+const zipFilename = `RJSP-Media-Player-Build-Kit-v${displayVersion}-win64.zip`;
 const zipPath = path.join(outDir, zipFilename);
 
 async function downloadFile(url, dest) {
@@ -107,7 +107,7 @@ async function main() {
 
     archive.pipe(output);
 
-    const rootPrefix = `RJSP-Medial-Player-Build-Kit-v${displayVersion}`;
+    const rootPrefix = `RJSP-Media-Player-Build-Kit-v${displayVersion}`;
 
     // Top-level project manifests & configs
     const topFiles = [

@@ -37,8 +37,8 @@ if (fs.existsSync(builderPath)) {
   yml = yml.replace(/^buildVersion:\s*".*"$/m, `buildVersion: "${semver}"`);
   yml = yml.replace(/output:\s*release\/v[\d.]+/m, `output: release/v${displayVersion}`);
   yml = yml.replace(
-    /artifactName:\s*"RJSP-Medial-Player-Setup-v[\d.]+-\$\{arch\}\.\$\{ext\}"/m,
-    `artifactName: "RJSP-Medial-Player-Setup-v${displayVersion}-\${arch}.\${ext}"`
+    /artifactName:\s*"RJSP-Media-Player-Setup-v[\d.]+-\$\{arch\}\.\$\{ext\}"/m,
+    `artifactName: "RJSP-Media-Player-Setup-v${displayVersion}-\${arch}.\${ext}"`
   );
   fs.writeFileSync(builderPath, yml, 'utf8');
 }
@@ -51,4 +51,4 @@ if (fs.existsSync(pkgPath)) {
   fs.writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`, 'utf8');
 }
 
-console.log(`Updated RJSP Medial Player to Version ${displayVersion} (${semver}) and Build Kit v${displayVersion} (build #${manifest.buildNumber}).`);
+console.log(`Updated RJSP Media Player to Version ${displayVersion} (${semver}) and Build Kit v${displayVersion} (build #${manifest.buildNumber}).`);

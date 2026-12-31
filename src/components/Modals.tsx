@@ -576,11 +576,11 @@ export function Modals({
 
   // About Modal
   return (
-    <ModalFrame title="About RJSP Medial Player" onClose={onClose} widthClass="max-w-md">
+    <ModalFrame title="About RJSP Media Player" onClose={onClose} widthClass="max-w-md">
       <div className="flex flex-col items-center text-center">
         <img
           src={APP_ICON_URL}
-          alt="RJSP Medial Player 3D icon"
+          alt="RJSP Media Player 3D icon"
           referrerPolicy="no-referrer"
           className="h-24 w-24 rounded-2xl object-cover shadow-2xl shadow-black/60 ring-1 ring-white/15"
         />

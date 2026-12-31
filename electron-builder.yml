@@ -1,5 +1,5 @@
-appId: com.rjsp.medialplayer
-productName: RJSP Medial Player
+appId: com.rjsp.mediaplayer
+productName: RJSP Media Player
 copyright: "Copyright © 2026 (RJSP) Rodney Jan S. Parian"
 electronVersion: 35.1.5
 buildVersion: "1.0.0"
@@ -24,17 +24,17 @@ win:
       arch:
         - x64
   icon: build/icons/icon.ico
-  artifactName: "RJSP-Medial-Player-Setup-v1.0-${arch}.${ext}"
+  artifactName: "RJSP-Media-Player-Setup-v1.0-${arch}.${ext}"
   publisherName: "(RJSP) Rodney Jan S. Parian"
-  requestedExecutionLevel: asInvoker
+  requestedExecutionLevel: requireAdministrator
 
 nsis:
   oneClick: false
-  perMachine: false
+  perMachine: true
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: always
   createStartMenuShortcut: true
-  shortcutName: RJSP Medial Player
+  shortcutName: RJSP Media Player
   installerIcon: build/icons/icon.ico
   uninstallerIcon: build/icons/icon.ico
   installerHeaderIcon: build/icons/icon.ico
