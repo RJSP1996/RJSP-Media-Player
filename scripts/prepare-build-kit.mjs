@@ -13,7 +13,7 @@ import { ZipArchive } from 'archiver';
 
 const root = process.cwd();
 const versionManifest = JSON.parse(fs.readFileSync(path.join(root, 'version.json'), 'utf8'));
-const displayVersion = versionManifest.displayVersion || '1.0';
+const displayVersion = versionManifest.displayVersion || '1.3';
 const electronVersion = '35.1.5';
 
 const cacheDir = path.join(root, '.build-cache');

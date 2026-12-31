@@ -63,6 +63,7 @@ let pendingStartupFiles = process.argv.slice(1).filter((a) => !a.startsWith('-')
 // Enable hardware rasterization & zero-copy video compositing for smooth low-CPU playback
 app.commandLine.appendSwitch('enable-gpu-rasterization');
 app.commandLine.appendSwitch('enable-zero-copy');
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 function clampToWorkArea(bounds, workArea, minWidth = 860, minHeight = 560) {
   const effectiveMinW = Math.min(minWidth, workArea.width);
@@ -183,7 +184,7 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: false,
-      backgroundThrottling: true,
+      backgroundThrottling: false,
     },
   });
 

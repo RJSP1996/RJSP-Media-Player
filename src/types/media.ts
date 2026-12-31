@@ -38,6 +38,7 @@ export interface MediaProbeResult {
   width?: number;
   height?: number;
   videoCodec?: string;
+  isHighBitDepth?: boolean;
   audioCodec?: string;
   needsRemux: boolean;
   audioTracks: MediaAudioTrack[];

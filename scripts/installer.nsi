@@ -6,10 +6,10 @@ Unicode True
 !include "FileFunc.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "1.2.0"
+  !define APP_VERSION "1.3.0"
 !endif
 !ifndef DISPLAY_VERSION
-  !define DISPLAY_VERSION "1.2"
+  !define DISPLAY_VERSION "1.3"
 !endif
 
 !define APP_NAME "RJSP Media Player"

@@ -1,15 +1,16 @@
 /**
- * Updates BOTH the program version and Build Kit version in lockstep.
+ * Updates BOTH the program version and Build Kit version in lockstep,
+ * synchronizes all manifest/installer/doc references, and removes stale Build Kit archives.
  * Usage:
- *   node scripts/bump-version.mjs 1.1
- *   node scripts/bump-version.mjs 1.2.3
+ *   node scripts/bump-version.mjs 1.3
+ *   node scripts/bump-version.mjs 1.3.1
  */
 import fs from 'node:fs';
 import path from 'node:path';
 
 const arg = process.argv[2];
 if (!arg || !/^\d+\.\d+(\.\d+)?$/.test(arg)) {
-  console.error('Usage: node scripts/bump-version.mjs <major.minor[.patch]>  (e.g. 1.1)');
+  console.error('Usage: node scripts/bump-version.mjs <major.minor[.patch]>  (e.g. 1.3)');
   process.exit(1);
 }
 
@@ -70,16 +71,40 @@ if (fs.existsSync(batPath)) {
   fs.writeFileSync(batPath, bat, 'utf8');
 }
 
+// Keep server.ts and prepare-build-kit.mjs fallback version aligned
+for (const rel of ['server.ts', path.join('scripts', 'prepare-build-kit.mjs')]) {
+  const fullPath = path.join(root, rel);
+  if (fs.existsSync(fullPath)) {
+    let src = fs.readFileSync(fullPath, 'utf8');
+    src = src.replace(
+      /(displayVersion\s*\|\|\s*')[\d.]+(')/g,
+      `$1${displayVersion}$2`
+    );
+    fs.writeFileSync(fullPath, src, 'utf8');
+  }
+}
+
 // Keep BUILD_WINDOWS.md version references aligned
 const docPath = path.join(root, 'BUILD_WINDOWS.md');
 if (fs.existsSync(docPath)) {
   let doc = fs.readFileSync(docPath, 'utf8');
   doc = doc.replace(/Windows Desktop Build Kit \(v[\d.]+\)/g, `Windows Desktop Build Kit (v${displayVersion})`);
   doc = doc.replace(/\(`[\d.]+` \/ `[\d.]+`\)/g, `(\`${displayVersion}\` / \`${semver}\`)`);
+  doc = doc.replace(/node scripts\/bump-version\.mjs [\d.]+/g, `node scripts/bump-version.mjs ${displayVersion}`);
   doc = doc.replace(/(RJSP-Media-Player-Build-Kit-v)[\d.]+(-win64\.zip)/g, `$1${displayVersion}$2`);
   doc = doc.replace(/(release[\\/])v[\d.]+([\\/]RJSP-Media-Player-Setup-)v[\d.]+(-x64\.exe)/g, `$1v${displayVersion}$2v${displayVersion}$3`);
   fs.writeFileSync(docPath, doc, 'utf8');
 }
 
-console.log(`Updated RJSP Media Player to Version ${displayVersion} (${semver}) and Build Kit v${displayVersion} (build #${manifest.buildNumber}).`);
+// Remove outdated Build Kit archives from previous versions
+const buildKitDir = path.join(root, 'build-kit');
+const currentZipName = `RJSP-Media-Player-Build-Kit-v${displayVersion}-win64.zip`;
+if (fs.existsSync(buildKitDir)) {
+  for (const entry of fs.readdirSync(buildKitDir)) {
+    if (/^RJSP-Media-Player-Build-Kit-v[\d.]+-win64\.zip$/i.test(entry) && entry !== currentZipName) {
+      fs.unlinkSync(path.join(buildKitDir, entry));
+    }
+  }
+}
 
+console.log(`Updated RJSP Media Player to Version ${displayVersion} (${semver}) and Build Kit v${displayVersion} (build #${manifest.buildNumber}).`);

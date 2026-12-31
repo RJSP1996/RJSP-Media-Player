@@ -25,7 +25,7 @@ if "!ROOT_DIR!"=="" (
   echo [ERROR] Could not locate Build Kit root folder ^(version.json not found^).
   echo.
   echo If you opened the ZIP file inside Windows Explorer without extracting it:
-  echo   1. Right-click RJSP-Media-Player-Build-Kit-v1.2-win64.zip
+  echo   1. Right-click RJSP-Media-Player-Build-Kit-v1.3-win64.zip
   echo   2. Click "Extract All..." and extract to a normal folder
   echo   3. Double-click BUILD-INSTALLER.bat inside the extracted folder
   goto :fail
@@ -44,8 +44,8 @@ set "SEM_VER="
 for /f "usebackq delims=" %%v in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "try { (Get-Content -Raw 'version.json' | ConvertFrom-Json).displayVersion } catch {}" 2^>nul`) do set "DISPLAY_VER=%%v"
 for /f "usebackq delims=" %%v in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "try { (Get-Content -Raw 'version.json' | ConvertFrom-Json).version } catch {}" 2^>nul`) do set "SEM_VER=%%v"
 
-if "!DISPLAY_VER!"=="" set "DISPLAY_VER=1.2"
-if "!SEM_VER!"=="" set "SEM_VER=1.2.0"
+if "!DISPLAY_VER!"=="" set "DISPLAY_VER=1.3"
+if "!SEM_VER!"=="" set "SEM_VER=1.3.0"
 
 echo Working Directory : !WORK_DIR!
 echo App / Kit Version : v!DISPLAY_VER! ^(!SEM_VER!^)

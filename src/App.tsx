@@ -4,13 +4,13 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import Hls from 'hls.js';
+import type Hls from 'hls.js';
 import { TitleBar } from './components/TitleBar';
 import { PlayerStage } from './components/PlayerStage';
 import { ControlBar } from './components/ControlBar';
 import { SidePanel } from './components/SidePanel';
 import { Modals, type BuildKitInfoResponse } from './components/Modals';
-import { useAudioEngine } from './hooks/useAudioEngine';
+import { isEqProcessingActive, useAudioEngine } from './hooks/useAudioEngine';
 import { useDisplayAdapt } from './hooks/useDisplayAdapt';
 import {
   ACCENT_THEMES,
@@ -212,6 +212,10 @@ export default function App() {
   volumeRef.current = volume;
   const [muted, setMuted] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
+  const playbackRateRef = useRef(playbackRate);
+  playbackRateRef.current = playbackRate;
+  const seekStepRef = useRef(settings.seekStepSeconds);
+  seekStepRef.current = settings.seekStepSeconds;
   const [repeat, setRepeat] = useState<RepeatMode>('off');
   const [shuffle, setShuffle] = useState(false);
   const [loopA, setLoopA] = useState<number | null>(null);
@@ -258,7 +262,18 @@ export default function App() {
       Boolean(activeItem.nativePath),
       typeof window !== 'undefined' ? window.location.origin : ''
     );
-  }, [activeItem?.url, activeItem?.nativePath]);
+  }, [activeItem]);
+
+  const needsWebAudioDsp = useMemo(() => {
+    if (!shouldUseCors) return false;
+    return (
+      isEqProcessingActive(eq) ||
+      volume > 1 ||
+      (activeItem?.kind === 'audio' && settings.showVisualizer && !settings.lightweightMode)
+    );
+  }, [shouldUseCors, eq, volume, activeItem?.kind, settings.showVisualizer, settings.lightweightMode]);
+  const needsWebAudioDspRef = useRef(needsWebAudioDsp);
+  needsWebAudioDspRef.current = needsWebAudioDsp;
 
   const activeCue = useMemo(
     () => findActiveCue(subtitles, currentTime, subtitleOffsetMs),
@@ -443,19 +458,29 @@ export default function App() {
       .catch(() => undefined);
   }, [showBuildKit]);
 
-  // Audio engine hook (10-band EQ, 200% boost, stereo pan)
+  // Audio engine hook (native pass-through when flat, Web Audio DSP on demand)
   const { analyserRef, attachMediaElement, ensureContext } = useAudioEngine({
     mediaRef: videoRef,
     eq,
     volume,
     muted,
+    dspRequired: needsWebAudioDsp,
   });
+
+  // Attach Web Audio DSP lazily when user enables EQ, >100% boost, pan, or audio visualizer
+  useEffect(() => {
+    if (needsWebAudioDsp && activeItem) {
+      attachMediaElement(shouldUseCors);
+    }
+  }, [needsWebAudioDsp, activeItem, shouldUseCors, attachMediaElement]);
 
   const playVideoSafely = useCallback(
     (video: HTMLVideoElement, allowWebAudio: boolean) => {
-      if (allowWebAudio) {
+      if (allowWebAudio && needsWebAudioDspRef.current) {
         ensureContext();
       }
+      video.preservesPitch = true;
+      video.playbackRate = playbackRateRef.current;
       const p = video.play();
       if (p && typeof p.catch === 'function') {
         p.catch((err: unknown) => {
@@ -530,70 +555,84 @@ export default function App() {
     setIsBuffering(true);
     attachMediaElement(shouldUseCors);
 
-    const loadDirectSource = (sourceUrl: string) => {
+    const hasPendingDirectResume =
+      settings.rememberPosition &&
+      !activeItem.isLive &&
+      getResumeTimeForItem(resumeMapRef.current, activeItem) > 0;
+
+    const loadDirectSource = async (sourceUrl: string) => {
       if (loadSeq !== loadSeqRef.current) return;
       const isHls =
         getExtension(sourceUrl) === 'm3u8' || /m3u8/i.test(sourceUrl);
 
-      if (isHls && Hls.isSupported()) {
-        const hls = new Hls({
-          enableWorker: true,
-          lowLatencyMode: false,
-        });
-        hlsRef.current = hls;
-        hls.loadSource(sourceUrl);
-        hls.attachMedia(video);
+      if (isHls) {
+        const { default: HlsLib } = await import('hls.js');
+        if (loadSeq !== loadSeqRef.current) return;
+        if (HlsLib.isSupported()) {
+          const hls = new HlsLib({
+            enableWorker: true,
+            lowLatencyMode: false,
+            backBufferLength: 30,
+            maxBufferLength: 30,
+            maxMaxBufferLength: 60,
+          });
+          hlsRef.current = hls;
+          hls.loadSource(sourceUrl);
+          hls.attachMedia(video);
 
-        hls.on(Hls.Events.MANIFEST_PARSED, () => {
-          if (loadSeq !== loadSeqRef.current) return;
-          setIsBuffering(false);
-          if (isPlayingRef.current) {
-            playVideoSafely(video, shouldUseCors);
-          }
-        });
-
-        hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, (_e, data) => {
-          if (loadSeq !== loadSeqRef.current) return;
-          const mapped: MediaAudioTrack[] = data.audioTracks.map((t, idx) => ({
-            id: `hls-audio-${t.id}`,
-            index: t.id,
-            label: t.name || t.lang || `Audio ${idx + 1}`,
-            language: t.lang,
-          }));
-          setAudioTracks(mapped);
-          setActiveAudioTrackId(`hls-audio-${hls.audioTrack}`);
-        });
-
-        hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_e, data) => {
-          if (loadSeq !== loadSeqRef.current) return;
-          const mapped: MediaSubtitleTrack[] = data.subtitleTracks.map((t, idx) => ({
-            id: `hls-sub-${t.id}`,
-            index: t.id,
-            label: t.name || t.lang || `Subtitle ${idx + 1}`,
-            language: t.lang,
-            source: 'hls',
-          }));
-          setSubtitleTracks(mapped);
-          if (hls.subtitleTrack >= 0) {
-            setActiveSubtitleTrackId(`hls-sub-${hls.subtitleTrack}`);
-          }
-        });
-
-        hls.on(Hls.Events.ERROR, (_event, data) => {
-          if (data.fatal && loadSeq === loadSeqRef.current) {
+          hls.on(HlsLib.Events.MANIFEST_PARSED, () => {
+            if (loadSeq !== loadSeqRef.current) return;
             setIsBuffering(false);
-            setIsPlaying(false);
-            setMediaError(
-              'Stream failed to load. Check the URL, internet connection, or CORS permissions on the remote server.'
-            );
-          }
-        });
-      } else {
-        video.src = sourceUrl;
-        video.load();
-        if (isPlayingRef.current) {
-          playVideoSafely(video, shouldUseCors);
+            if (isPlayingRef.current && !hasPendingDirectResume) {
+              playVideoSafely(video, shouldUseCors);
+            }
+          });
+
+          hls.on(HlsLib.Events.AUDIO_TRACKS_UPDATED, (_e, data) => {
+            if (loadSeq !== loadSeqRef.current) return;
+            const mapped: MediaAudioTrack[] = data.audioTracks.map((t, idx) => ({
+              id: `hls-audio-${t.id}`,
+              index: t.id,
+              label: t.name || t.lang || `Audio ${idx + 1}`,
+              language: t.lang,
+            }));
+            setAudioTracks(mapped);
+            setActiveAudioTrackId(`hls-audio-${hls.audioTrack}`);
+          });
+
+          hls.on(HlsLib.Events.SUBTITLE_TRACKS_UPDATED, (_e, data) => {
+            if (loadSeq !== loadSeqRef.current) return;
+            const mapped: MediaSubtitleTrack[] = data.subtitleTracks.map((t, idx) => ({
+              id: `hls-sub-${t.id}`,
+              index: t.id,
+              label: t.name || t.lang || `Subtitle ${idx + 1}`,
+              language: t.lang,
+              source: 'hls',
+            }));
+            setSubtitleTracks(mapped);
+            if (hls.subtitleTrack >= 0) {
+              setActiveSubtitleTrackId(`hls-sub-${hls.subtitleTrack}`);
+            }
+          });
+
+          hls.on(HlsLib.Events.ERROR, (_event, data) => {
+            if (data.fatal && loadSeq === loadSeqRef.current) {
+              setIsBuffering(false);
+              setIsPlaying(false);
+              setMediaError(
+                'Stream failed to load. Check the URL, internet connection, or CORS permissions on the remote server.'
+              );
+            }
+          });
+          return;
         }
+      }
+
+      video.src = sourceUrl;
+      video.load();
+      // Wait for loadedmetadata/canplay when resuming so playback starts cleanly at the saved timestamp
+      if (isPlayingRef.current && !hasPendingDirectResume) {
+        playVideoSafely(video, shouldUseCors);
       }
     };
 
@@ -615,10 +654,10 @@ export default function App() {
           );
           return;
         }
-        loadDirectSource(directHttpUrl);
+        await loadDirectSource(directHttpUrl);
         return;
       }
-      loadDirectSource(activeItem.url);
+      await loadDirectSource(activeItem.url);
     };
 
     if (api?.probeMedia) {
@@ -650,21 +689,31 @@ export default function App() {
             setDuration(probe.duration);
           }
           if (probe.duration > 0 || (probe.width && probe.height) || probe.chapters.length > 0) {
-            setQueue((prev) =>
-              prev.map((item) =>
-                item.id === activeItem.id
-                  ? {
-                      ...item,
-                      duration: probe.duration > 0 ? probe.duration : item.duration,
-                      resolution:
-                        probe.width && probe.height
-                          ? `${probe.width}×${probe.height}`
-                          : item.resolution,
-                      chapters: probe.chapters.length > 0 ? probe.chapters : item.chapters,
-                    }
-                  : item
-              )
-            );
+            setQueue((prev) => {
+              let changed = false;
+              const next = prev.map((item) => {
+                if (item.id !== activeItem.id) return item;
+                const nextDur = probe.duration > 0 ? probe.duration : item.duration;
+                const nextRes =
+                  probe.width && probe.height ? `${probe.width}×${probe.height}` : item.resolution;
+                const nextChapters = probe.chapters.length > 0 ? probe.chapters : item.chapters;
+                if (
+                  nextDur === item.duration &&
+                  nextRes === item.resolution &&
+                  nextChapters === item.chapters
+                ) {
+                  return item;
+                }
+                changed = true;
+                return {
+                  ...item,
+                  duration: nextDur,
+                  resolution: nextRes,
+                  chapters: nextChapters,
+                };
+              });
+              return changed ? next : prev;
+            });
           }
 
           if (probe.needsRemux) {
@@ -712,13 +761,14 @@ export default function App() {
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !activeItem) return;
+    video.preservesPitch = true;
     video.playbackRate = playbackRate;
     if (isPlaying) {
       const hasSource = Boolean(
         video.getAttribute('src') || video.currentSrc || hlsRef.current
       );
       if (!hasSource) return;
-      if (video.paused) {
+      if (video.paused && video.readyState >= 1) {
         playVideoSafely(video, shouldUseCors);
       }
     } else {
@@ -794,6 +844,8 @@ export default function App() {
     const onLoadedMeta = () => {
       if (!activeItem) return;
       setIsBuffering(false);
+      video.preservesPitch = true;
+      video.playbackRate = playbackRateRef.current;
       const videoDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
       const curDuration = durationRef.current;
       const effectiveDur = usingRemuxRef.current ? curDuration || videoDur : videoDur || curDuration;
@@ -802,20 +854,22 @@ export default function App() {
         setDuration(effectiveDur);
       }
       if (videoDur > 0 || video.videoWidth > 0) {
-        setQueue((prev) =>
-          prev.map((item) =>
-            item.id === activeItem.id
-              ? {
-                  ...item,
-                  duration: item.duration === 0 && effectiveDur > 0 ? effectiveDur : item.duration,
-                  resolution:
-                    !item.resolution && video.videoWidth > 0
-                      ? `${video.videoWidth}×${video.videoHeight}`
-                      : item.resolution,
-                }
-              : item
-          )
-        );
+        setQueue((prev) => {
+          let changed = false;
+          const next = prev.map((item) => {
+            if (item.id !== activeItem.id) return item;
+            const nextDur =
+              item.duration === 0 && effectiveDur > 0 ? effectiveDur : item.duration;
+            const nextRes =
+              !item.resolution && video.videoWidth > 0
+                ? `${video.videoWidth}×${video.videoHeight}`
+                : item.resolution;
+            if (nextDur === item.duration && nextRes === item.resolution) return item;
+            changed = true;
+            return { ...item, duration: nextDur, resolution: nextRes };
+          });
+          return changed ? next : prev;
+        });
       }
 
       if (
@@ -833,6 +887,10 @@ export default function App() {
           triggerOsd('info', 'Resumed', formatDuration(resumeSec));
         }
       }
+
+      if (isPlayingRef.current && video.paused) {
+        playVideoSafely(video, shouldUseCors);
+      }
     };
 
     const onPause = () => {
@@ -846,6 +904,8 @@ export default function App() {
     const onCanPlay = () => {
       if (!activeItem) return;
       setIsBuffering(false);
+      video.preservesPitch = true;
+      video.playbackRate = playbackRateRef.current;
       if (isPlayingRef.current && video.paused) {
         playVideoSafely(video, shouldUseCors);
       }
@@ -854,7 +914,7 @@ export default function App() {
     const onPlaying = () => {
       setIsBuffering(false);
       setMediaError(null);
-      if (shouldUseCors) ensureContext();
+      if (shouldUseCors && needsWebAudioDspRef.current) ensureContext();
     };
     const onEnded = () => {
       if (activeItem && settings.rememberPosition) {
@@ -1784,11 +1844,11 @@ export default function App() {
           break;
         case 'ArrowRight':
           e.preventDefault();
-          handleSeek(currentTimeRef.current + settings.seekStepSeconds);
+          handleSeek(currentTimeRef.current + seekStepRef.current);
           break;
         case 'ArrowLeft':
           e.preventDefault();
-          handleSeek(currentTimeRef.current - settings.seekStepSeconds);
+          handleSeek(currentTimeRef.current - seekStepRef.current);
           break;
         case 'ArrowUp':
           e.preventDefault();
@@ -1816,10 +1876,10 @@ export default function App() {
           handleShiftSubtitle(50);
           break;
         case '[':
-          handleSetSpeed(playbackRate - 0.25);
+          handleSetSpeed(playbackRateRef.current - 0.25);
           break;
         case ']':
-          handleSetSpeed(playbackRate + 0.25);
+          handleSetSpeed(playbackRateRef.current + 0.25);
           break;
         case 'l':
         case 'L':
@@ -1849,8 +1909,6 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     activeModal,
-    settings.seekStepSeconds,
-    playbackRate,
     handleTogglePlay,
     handleStop,
     handleToggleMute,

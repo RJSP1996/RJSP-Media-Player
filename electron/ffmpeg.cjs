@@ -227,10 +227,13 @@ class FfmpegEngine {
             const ext = path.extname(source).replace('.', '').toLowerCase();
             const isRemoteStream = /^(rtsp|rtmp):\/\//i.test(source);
             const videoCodec = String(videoStream?.codec_name || '').toLowerCase();
+            const videoPixFmt = String(videoStream?.pix_fmt || '').toLowerCase();
+            const isHighBitDepth = /(10|12|14|16)(le|be)?$/i.test(videoPixFmt);
             const primaryAudioCodec = String(audioStreams[0]?.codec_name || '').toLowerCase();
 
             const videoNeedsTranscode =
-              Boolean(videoStream) && !NATIVE_HTML5_VIDEO_CODECS.has(videoCodec);
+              Boolean(videoStream) &&
+              (!NATIVE_HTML5_VIDEO_CODECS.has(videoCodec) || isHighBitDepth);
             const audioNeedsTranscode =
               Boolean(primaryAudioCodec) && !NATIVE_HTML5_AUDIO_CODECS.has(primaryAudioCodec);
             const containerNeedsRemux =
@@ -293,6 +296,7 @@ class FfmpegEngine {
               width: typeof videoStream?.width === 'number' ? videoStream.width : undefined,
               height: typeof videoStream?.height === 'number' ? videoStream.height : undefined,
               videoCodec: videoCodec || undefined,
+              isHighBitDepth,
               audioCodec: primaryAudioCodec || undefined,
               needsRemux,
               audioTracks,
@@ -457,16 +461,29 @@ class FfmpegEngine {
       const probe = await this.probeMedia(source);
 
       const isRtsp = /^rtsp:\/\//i.test(source);
+      const isAudioOnly = kind === 'audio' || !probe?.videoCodec;
+      const canCopyVideo =
+        !isAudioOnly &&
+        Boolean(probe?.videoCodec) &&
+        NATIVE_HTML5_VIDEO_CODECS.has(probe.videoCodec) &&
+        !probe.isHighBitDepth;
+
       const args = ['-hide_banner', '-loglevel', 'error'];
       if (isRtsp) {
-        args.push('-rtsp_transport', 'tcp');
+        args.push('-fflags', 'nobuffer', '-rtsp_transport', 'tcp');
+      } else {
+        args.push('-fflags', '+genpts');
       }
       if (startSec > 0 && !isRtsp) {
+        // Prevent audio-ahead-of-video desync when stream-copying video on seek
+        if (canCopyVideo) {
+          args.push('-noaccurate_seek');
+        }
         args.push('-ss', String(startSec));
       }
       args.push('-i', source);
 
-      if (kind === 'audio' || !probe?.videoCodec) {
+      if (isAudioOnly) {
         if (audioParam !== null && /^\d+$/.test(audioParam)) {
           args.push('-map', `0:${audioParam}`);
         } else {
@@ -478,6 +495,14 @@ class FfmpegEngine {
           'aac',
           '-b:a',
           '256k',
+          '-af',
+          'aresample=async=1:min_hard_comp=0.100000:first_pts=0',
+          '-avoid_negative_ts',
+          'make_zero',
+          '-muxdelay',
+          '0',
+          '-muxpreload',
+          '0',
           '-movflags',
           'frag_keyframe+empty_moov+default_base_moof',
           '-f',
@@ -497,7 +522,6 @@ class FfmpegEngine {
           args.push('-map', '0:a:0?');
         }
 
-        const canCopyVideo = NATIVE_HTML5_VIDEO_CODECS.has(probe.videoCodec);
         if (canCopyVideo) {
           args.push('-c:v', 'copy');
         } else {
@@ -510,10 +534,16 @@ class FfmpegEngine {
             'ultrafast',
             '-tune',
             'zerolatency',
+            '-crf',
+            '21',
+            '-g',
+            '48',
+            '-keyint_min',
+            '24',
             '-maxrate',
-            '6M',
+            '8M',
             '-bufsize',
-            '4M',
+            '8M',
             '-pix_fmt',
             'yuv420p'
           );
@@ -523,10 +553,25 @@ class FfmpegEngine {
         if (canCopyAudio) {
           args.push('-c:a', 'copy');
         } else {
-          args.push('-c:a', 'aac', '-ac', '2', '-b:a', '192k');
+          args.push(
+            '-c:a',
+            'aac',
+            '-ac',
+            '2',
+            '-b:a',
+            '192k',
+            '-af',
+            'aresample=async=1:min_hard_comp=0.100000:first_pts=0'
+          );
         }
 
         args.push(
+          '-avoid_negative_ts',
+          'make_zero',
+          '-muxdelay',
+          '0',
+          '-muxpreload',
+          '0',
           '-movflags',
           'frag_keyframe+empty_moov+default_base_moof',
           '-f',
@@ -546,7 +591,11 @@ class FfmpegEngine {
         return;
       }
 
-      const proc = spawn(this.ffmpegPath, args, { windowsHide: true });
+      // Ignore stdin and stderr so an unread stderr buffer can never stall FFmpeg mid-playback
+      const proc = spawn(this.ffmpegPath, args, {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
       this.activeProcesses.add(proc);
 
       proc.stdout.pipe(res);
