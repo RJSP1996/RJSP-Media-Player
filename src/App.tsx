@@ -159,6 +159,11 @@ export default function App() {
   const isPlayingRef = useRef<boolean>(false);
   const panelHoverRef = useRef<boolean>(false);
   const autoCollapseTimerRef = useRef<number>(0);
+  const fsHideTimerRef = useRef<number>(0);
+  const fsPointerDownRef = useRef<boolean>(false);
+  const fsLastMouseRef = useRef<{ x: number; y: number }>({ x: -1, y: -1 });
+  const wheelAccumRef = useRef<number>(0);
+  const wheelResetTimerRef = useRef<number>(0);
 
   // Persisted settings & bookmarks
   const [settings, setSettings] = useState<AppSettings>(() => {
@@ -241,6 +246,7 @@ export default function App() {
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('queue');
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fsControlsVisible, setFsControlsVisible] = useState(true);
   const [isMaximized, setIsMaximized] = useState(false);
   const [miniMode, setMiniMode] = useState(false);
   const [alwaysOnTop, setAlwaysOnTop] = useState(false);
@@ -983,12 +989,77 @@ export default function App() {
     return () => window.removeEventListener('pagehide', flushPosition);
   }, [settings.rememberPosition]);
 
-  // Fullscreen listener
+  // Fullscreen listener & auto-hide timer management
   useEffect(() => {
     const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
     document.addEventListener('fullscreenchange', onFs);
     return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
+
+  const scheduleFsHide = useCallback(
+    (delayMs = 1800) => {
+      window.clearTimeout(fsHideTimerRef.current);
+      if (!isFullscreen || activeModal !== null || drawerOpen) {
+        return;
+      }
+      fsHideTimerRef.current = window.setTimeout(() => {
+        const hasOpenMenu = Boolean(
+          document.querySelector('header [aria-expanded="true"], footer [aria-expanded="true"]')
+        );
+        if (fsPointerDownRef.current || hasOpenMenu) {
+          scheduleFsHide(900);
+          return;
+        }
+        setFsControlsVisible(false);
+      }, delayMs);
+    },
+    [isFullscreen, activeModal, drawerOpen]
+  );
+
+  useEffect(() => {
+    if (!isFullscreen) {
+      window.clearTimeout(fsHideTimerRef.current);
+      fsPointerDownRef.current = false;
+      fsLastMouseRef.current = { x: -1, y: -1 };
+      setFsControlsVisible(true);
+      return;
+    }
+
+    if (activeModal !== null || drawerOpen) {
+      window.clearTimeout(fsHideTimerRef.current);
+      setFsControlsVisible(true);
+      return;
+    }
+
+    scheduleFsHide(1000);
+
+    const onWindowMouseMove = (e: MouseEvent) => {
+      if (e.clientX === fsLastMouseRef.current.x && e.clientY === fsLastMouseRef.current.y) {
+        return;
+      }
+      fsLastMouseRef.current = { x: e.clientX, y: e.clientY };
+      setFsControlsVisible(true);
+      scheduleFsHide(1800);
+    };
+
+    const onWindowPointerUp = () => {
+      if (fsPointerDownRef.current) {
+        fsPointerDownRef.current = false;
+        scheduleFsHide(1800);
+      }
+    };
+
+    window.addEventListener('mousemove', onWindowMouseMove, { passive: true });
+    window.addEventListener('pointerup', onWindowPointerUp, { passive: true });
+    window.addEventListener('pointercancel', onWindowPointerUp, { passive: true });
+
+    return () => {
+      window.clearTimeout(fsHideTimerRef.current);
+      window.removeEventListener('mousemove', onWindowMouseMove);
+      window.removeEventListener('pointerup', onWindowPointerUp);
+      window.removeEventListener('pointercancel', onWindowPointerUp);
+    };
+  }, [isFullscreen, activeModal, drawerOpen, scheduleFsHide]);
 
   // Revoke object URLs on unmount
   useEffect(() => {
@@ -1755,6 +1826,40 @@ export default function App() {
     [triggerOsd]
   );
 
+  const handleWheelAdjustVolume = useCallback(
+    (deltaY: number) => {
+      if (!Number.isFinite(deltaY) || deltaY === 0) return;
+
+      // Immediate 5% step for discrete mouse wheel notches; smooth accumulation for precision trackpads
+      let steps = 0;
+      if (Math.abs(deltaY) >= 30) {
+        steps = deltaY < 0 ? 1 : -1;
+        wheelAccumRef.current = 0;
+      } else {
+        wheelAccumRef.current += deltaY;
+        if (Math.abs(wheelAccumRef.current) >= 36) {
+          steps = wheelAccumRef.current < 0 ? 1 : -1;
+          wheelAccumRef.current = 0;
+        }
+      }
+
+      window.clearTimeout(wheelResetTimerRef.current);
+      wheelResetTimerRef.current = window.setTimeout(() => {
+        wheelAccumRef.current = 0;
+      }, 240);
+
+      if (steps === 0) return;
+
+      setVolume((prev) => {
+        const next = Math.max(0, Math.min(2, Number((prev + steps * 0.05).toFixed(2))));
+        triggerOsd('volume', 'Volume', `${Math.round(next * 100)}%`, (next / 2) * 100);
+        if (next > 0) setMuted(false);
+        return next;
+      });
+    },
+    [triggerOsd]
+  );
+
   const handleToggleShuffle = useCallback(() => {
     setShuffle((s) => !s);
   }, []);
@@ -1832,6 +1937,8 @@ export default function App() {
           break;
         case 'f':
         case 'F':
+        case 'F11':
+          e.preventDefault();
           handleToggleFullscreen();
           break;
         case 'w':
@@ -1954,12 +2061,29 @@ export default function App() {
     Boolean(document.pictureInPictureEnabled) &&
     Boolean(activeItem && activeItem.kind === 'video');
 
+  const compactStage =
+    miniMode || displayProfile.viewportWidth < 380 || displayProfile.viewportHeight < 280;
+  const hideStageCursor =
+    isFullscreen && !fsControlsVisible && activeModal === null && !drawerOpen;
+  const subtitleLiftPx = isFullscreen && fsControlsVisible ? 88 : 0;
+
   return (
     <div
       ref={rootRef}
       data-playing={isPlaying ? 'true' : 'false'}
       data-mini-mode={miniMode ? 'true' : 'false'}
       data-always-on-top={alwaysOnTop ? 'true' : 'false'}
+      data-fullscreen={isFullscreen ? 'true' : 'false'}
+      onMouseLeave={
+        isFullscreen
+          ? () => {
+              if (!fsPointerDownRef.current && activeModal === null && !drawerOpen) {
+                window.clearTimeout(fsHideTimerRef.current);
+                setFsControlsVisible(false);
+              }
+            }
+          : undefined
+      }
       onDragOver={(e) => {
         e.preventDefault();
         setIsDraggingFile(true);
@@ -1974,7 +2098,9 @@ export default function App() {
           void ingestLocalFiles(e.dataTransfer.files);
         }
       }}
-      className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+      className={`relative flex h-screen w-screen flex-col overflow-hidden ${
+        isFullscreen ? 'bg-black' : 'bg-[var(--bg-canvas)]'
+      } text-[var(--text-primary)]`}
     >
       {/* Hidden Web file pickers */}
       <input
@@ -2010,37 +2136,58 @@ export default function App() {
         className="hidden"
       />
 
-      {/* Custom Frameless Native Desktop Title Bar */}
-      <TitleBar
-        currentTitle={activeItem?.title ?? ''}
-        isMaximized={isMaximized}
-        miniMode={miniMode}
-        alwaysOnTop={alwaysOnTop}
-        showBuildKit={showBuildKit}
-        buildKitSizeLabel={buildKitInfo?.ready ? buildKitInfo.sizeFormatted : ''}
-        buildKitProgress={buildKitProgress}
-        onMinimize={handleMinimize}
-        onToggleMaximize={handleToggleMaximize}
-        onClose={handleClose}
-        onToggleMiniMode={handleToggleMiniMode}
-        onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
-        onOpenLocalFiles={handleOpenLocalFilesSync}
-        onOpenSubtitleFile={handleOpenSubtitleFileSync}
-        onDownloadBuildKit={handleDownloadBuildKitSync}
-        onOpenModal={setActiveModal}
-        onOpenDrawerTab={handleOpenDrawerTab}
-        onToggleDrawer={handleToggleDrawer}
-        onTogglePlay={handleTogglePlay}
-        onStop={handleStop}
-        onNext={handleNext}
-        onPrevious={handlePrevious}
-        onToggleFullscreen={handleToggleFullscreen}
-        onShiftSubtitle={handleShiftSubtitle}
-        onResetSubtitle={handleResetSubtitle}
-        onSetSpeed={handleSetSpeed}
-        onSnapshot={handleSnapshot}
-        onToggleMute={handleToggleMute}
-      />
+      {/* Custom Frameless Native Desktop Title Bar (auto-hides in Fullscreen like VLC) */}
+      <div
+        onPointerDown={
+          isFullscreen
+            ? () => {
+                fsPointerDownRef.current = true;
+                window.clearTimeout(fsHideTimerRef.current);
+              }
+            : undefined
+        }
+        className={
+          isFullscreen
+            ? `fixed inset-x-0 top-0 z-40 transition-all duration-200 ${
+                fsControlsVisible
+                  ? 'translate-y-0 opacity-100'
+                  : '-translate-y-full opacity-0 pointer-events-none'
+              }`
+            : 'shrink-0'
+        }
+      >
+        <TitleBar
+          currentTitle={activeItem?.title ?? ''}
+          isMaximized={isMaximized}
+          isFullscreen={isFullscreen}
+          miniMode={miniMode}
+          alwaysOnTop={alwaysOnTop}
+          showBuildKit={showBuildKit}
+          buildKitSizeLabel={buildKitInfo?.ready ? buildKitInfo.sizeFormatted : ''}
+          buildKitProgress={buildKitProgress}
+          onMinimize={handleMinimize}
+          onToggleMaximize={handleToggleMaximize}
+          onClose={handleClose}
+          onToggleMiniMode={handleToggleMiniMode}
+          onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
+          onOpenLocalFiles={handleOpenLocalFilesSync}
+          onOpenSubtitleFile={handleOpenSubtitleFileSync}
+          onDownloadBuildKit={handleDownloadBuildKitSync}
+          onOpenModal={setActiveModal}
+          onOpenDrawerTab={handleOpenDrawerTab}
+          onToggleDrawer={handleToggleDrawer}
+          onTogglePlay={handleTogglePlay}
+          onStop={handleStop}
+          onNext={handleNext}
+          onPrevious={handlePrevious}
+          onToggleFullscreen={handleToggleFullscreen}
+          onShiftSubtitle={handleShiftSubtitle}
+          onResetSubtitle={handleResetSubtitle}
+          onSetSpeed={handleSetSpeed}
+          onSnapshot={handleSnapshot}
+          onToggleMute={handleToggleMute}
+        />
+      </div>
 
       {/* Main Split Workspace: Stage + Collapsible Side Drawer */}
       <main className="relative flex flex-1 min-h-0 min-w-0 overflow-hidden">
@@ -2057,7 +2204,10 @@ export default function App() {
           videoFx={videoFx}
           showVisualizer={settings.showVisualizer}
           lightweightMode={settings.lightweightMode}
-          miniMode={miniMode}
+          compactStage={compactStage}
+          isFullscreen={isFullscreen}
+          hideCursor={hideStageCursor}
+          subtitleLiftPx={subtitleLiftPx}
           useCors={shouldUseCors}
           stageOsd={stageOsd}
           showBuildKit={showBuildKit}
@@ -2065,6 +2215,7 @@ export default function App() {
           buildKitProgress={buildKitProgress}
           onTogglePlay={handleTogglePlay}
           onStageInteract={handleStageInteract}
+          onWheelAdjustVolume={handleWheelAdjustVolume}
           onOpenLocalFiles={handleOpenLocalFilesSync}
           onOpenStreamModal={handleOpenStreamModal}
           onToggleFullscreen={handleToggleFullscreen}
@@ -2122,50 +2273,71 @@ export default function App() {
         )}
       </main>
 
-      {/* Bottom Transport Control Bar */}
-      <ControlBar
-        isPlaying={isPlaying}
-        isLive={Boolean(activeItem?.isLive)}
-        currentTime={currentTime}
-        duration={duration}
-        volume={volume}
-        muted={muted}
-        playbackRate={playbackRate}
-        repeat={repeat}
-        shuffle={shuffle}
-        loopA={loopA}
-        loopB={loopB}
-        subtitlesEnabled={settings.subtitleStyle.enabled}
-        subtitleOffsetMs={subtitleOffsetMs}
-        isFullscreen={isFullscreen}
-        drawerOpen={drawerOpen}
-        compact={displayProfile.compactTransport || miniMode}
-        canPiP={canPiP}
-        chapters={chapters}
-        audioTracks={audioTracks}
-        activeAudioTrackId={activeAudioTrackId}
-        subtitleTracks={subtitleTracks}
-        activeSubtitleTrackId={activeSubtitleTrackId}
-        onSelectAudioTrack={handleSelectAudioTrack}
-        onSelectSubtitleTrack={handleSelectSubtitleTrackSync}
-        onLoadSubtitleFile={handleOpenSubtitleFileSync}
-        onTogglePlay={handleTogglePlay}
-        onStop={handleStop}
-        onPrevious={handlePrevious}
-        onNext={handleNext}
-        onSeek={handleSeek}
-        onVolumeChange={handleVolumeChange}
-        onToggleMute={handleToggleMute}
-        onSetSpeed={handleSetSpeed}
-        onCycleRepeat={handleCycleRepeat}
-        onToggleShuffle={handleToggleShuffle}
-        onCycleABLoop={handleCycleABLoop}
-        onToggleSubtitles={handleToggleSubtitles}
-        onOpenVideoFx={handleOpenVideoFxModal}
-        onTogglePiP={handleTogglePiP}
-        onToggleFullscreen={handleToggleFullscreen}
-        onToggleDrawer={handleToggleDrawer}
-      />
+      {/* Bottom Transport Control Bar (auto-hides in Fullscreen like VLC) */}
+      <div
+        onPointerDown={
+          isFullscreen
+            ? () => {
+                fsPointerDownRef.current = true;
+                window.clearTimeout(fsHideTimerRef.current);
+              }
+            : undefined
+        }
+        className={
+          isFullscreen
+            ? `fixed inset-x-0 bottom-0 z-40 transition-all duration-200 ${
+                fsControlsVisible
+                  ? 'translate-y-0 opacity-100'
+                  : 'translate-y-full opacity-0 pointer-events-none'
+              }`
+            : 'shrink-0'
+        }
+      >
+        <ControlBar
+          isPlaying={isPlaying}
+          isLive={Boolean(activeItem?.isLive)}
+          currentTime={currentTime}
+          duration={duration}
+          volume={volume}
+          muted={muted}
+          playbackRate={playbackRate}
+          repeat={repeat}
+          shuffle={shuffle}
+          loopA={loopA}
+          loopB={loopB}
+          subtitlesEnabled={settings.subtitleStyle.enabled}
+          subtitleOffsetMs={subtitleOffsetMs}
+          isFullscreen={isFullscreen}
+          drawerOpen={drawerOpen}
+          compact={displayProfile.compactTransport || miniMode}
+          canPiP={canPiP}
+          chapters={chapters}
+          audioTracks={audioTracks}
+          activeAudioTrackId={activeAudioTrackId}
+          subtitleTracks={subtitleTracks}
+          activeSubtitleTrackId={activeSubtitleTrackId}
+          onSelectAudioTrack={handleSelectAudioTrack}
+          onSelectSubtitleTrack={handleSelectSubtitleTrackSync}
+          onLoadSubtitleFile={handleOpenSubtitleFileSync}
+          onTogglePlay={handleTogglePlay}
+          onStop={handleStop}
+          onPrevious={handlePrevious}
+          onNext={handleNext}
+          onSeek={handleSeek}
+          onVolumeChange={handleVolumeChange}
+          onToggleMute={handleToggleMute}
+          onSetSpeed={handleSetSpeed}
+          onCycleRepeat={handleCycleRepeat}
+          onToggleShuffle={handleToggleShuffle}
+          onCycleABLoop={handleCycleABLoop}
+          onToggleSubtitles={handleToggleSubtitles}
+          onOpenVideoFx={handleOpenVideoFxModal}
+          onTogglePiP={handleTogglePiP}
+          onToggleFullscreen={handleToggleFullscreen}
+          onToggleDrawer={handleToggleDrawer}
+          onWheelAdjustVolume={handleWheelAdjustVolume}
+        />
+      </div>
 
       {/* Dialog Modals */}
       <Modals

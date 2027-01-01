@@ -166,7 +166,7 @@ export const SidePanel = memo(function SidePanel({
       style={{ width: isOverlay ? 'min(360px, 100vw)' : `${widthPx}px` }}
       className={`${
         isOverlay
-          ? 'fixed bottom-0 right-0 top-10 z-40 shadow-2xl shadow-black/70'
+          ? 'absolute inset-y-0 right-0 z-40 shadow-2xl shadow-black/70'
           : 'relative shrink-0'
       } flex min-h-0 flex-col border-l border-[var(--border-subtle)] bg-[#202226]`}
     >

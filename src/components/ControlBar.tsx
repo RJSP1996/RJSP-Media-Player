@@ -71,6 +71,7 @@ interface ControlBarProps {
   onSelectAudioTrack: (trackId: string) => void;
   onSelectSubtitleTrack: (trackId: string | null) => void;
   onLoadSubtitleFile: () => void;
+  onWheelAdjustVolume: (deltaY: number) => void;
 }
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
@@ -117,12 +118,14 @@ export const ControlBar = memo(function ControlBar({
   onSelectAudioTrack,
   onSelectSubtitleTrack,
   onLoadSubtitleFile,
+  onWheelAdjustVolume,
 }: ControlBarProps) {
   const [hoverTime, setHoverTime] = useState<number | null>(null);
   const [hoverPercent, setHoverPercent] = useState(0);
   const [speedMenuOpen, setSpeedMenuOpen] = useState(false);
   const [tracksMenuOpen, setTracksMenuOpen] = useState(false);
   const [chaptersMenuOpen, setChaptersMenuOpen] = useState(false);
+  const [volumePopoverOpen, setVolumePopoverOpen] = useState(false);
 
   const safeDuration = duration > 0 ? duration : 0;
   const progressPercent = safeDuration > 0 ? Math.min(100, (currentTime / safeDuration) * 100) : 0;
@@ -135,10 +138,14 @@ export const ControlBar = memo(function ControlBar({
     loopA !== null && loopB !== null ? 'A–B' : loopA !== null ? 'A–?' : 'A–B';
 
   return (
-    <footer className="relative z-30 shrink-0 border-t border-[var(--border-subtle)] bg-[#1f2125] px-3 sm:px-4 pb-2.5 pt-2 select-none">
+    <footer
+      className={`relative z-30 shrink-0 border-t border-[var(--border-subtle)] ${
+        isFullscreen ? 'bg-[#1f2125]/92 backdrop-blur-md' : 'bg-[#1f2125]'
+      } px-2.5 sm:px-4 pb-2 sm:pb-2.5 pt-1.5 sm:pt-2 select-none`}
+    >
       {/* Timeline Scrubber Row */}
-      <div className="mb-2 flex items-center gap-3">
-        <span className="w-[46px] shrink-0 text-right font-mono text-[11px] text-[#c7ccd6] tabular">
+      <div className="mb-1.5 sm:mb-2 flex items-center gap-2 sm:gap-3">
+        <span className="hidden min-[300px]:block w-[40px] sm:w-[46px] shrink-0 text-right font-mono text-[10.5px] sm:text-[11px] text-[#c7ccd6] tabular">
           {formatDuration(currentTime)}
         </span>
 
@@ -208,20 +215,20 @@ export const ControlBar = memo(function ControlBar({
           )}
         </div>
 
-        <span className="w-[46px] shrink-0 font-mono text-[11px] text-[#8d95a4] tabular">
+        <span className="hidden min-[300px]:block w-[40px] sm:w-[46px] shrink-0 font-mono text-[10.5px] sm:text-[11px] text-[#8d95a4] tabular">
           {isLive ? 'LIVE' : formatDuration(safeDuration)}
         </span>
       </div>
 
       {/* Main Transport Controls Row */}
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center justify-between gap-1 sm:gap-2">
         {/* Left: Core Playback Controls */}
-        <div className="flex items-center gap-1 sm:gap-1.5">
+        <div className="flex items-center gap-0.5 sm:gap-1.5">
           <button
             type="button"
             onClick={onPrevious}
             aria-label="Previous track"
-            className="btn-press flex h-8 w-8 items-center justify-center rounded-md text-[#c7ccd6] hover:bg-white/[0.08] hover:text-white"
+            className="btn-press hidden min-[280px]:flex h-8 w-8 items-center justify-center rounded-md text-[#c7ccd6] hover:bg-white/[0.08] hover:text-white"
           >
             <SkipBack className="h-4 w-4" />
           </button>
@@ -230,7 +237,7 @@ export const ControlBar = memo(function ControlBar({
             type="button"
             onClick={onTogglePlay}
             aria-label={isPlaying ? 'Pause playback' : 'Play playback'}
-            className="btn-press flex h-9 w-9 items-center justify-center rounded-lg bg-[var(--accent)] text-[var(--accent-text)] hover:bg-[var(--accent-hover)]"
+            className="btn-press flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg bg-[var(--accent)] text-[var(--accent-text)] hover:bg-[var(--accent-hover)]"
           >
             {isPlaying ? (
               <Pause className="h-4 w-4 fill-current" />
@@ -243,7 +250,7 @@ export const ControlBar = memo(function ControlBar({
             type="button"
             onClick={onStop}
             aria-label="Stop playback"
-            className="btn-press flex h-8 w-8 items-center justify-center rounded-md text-[#c7ccd6] hover:bg-white/[0.08] hover:text-white"
+            className="btn-press hidden min-[380px]:flex h-8 w-8 items-center justify-center rounded-md text-[#c7ccd6] hover:bg-white/[0.08] hover:text-white"
           >
             <Square className="h-3.5 w-3.5 fill-current" />
           </button>
@@ -252,7 +259,7 @@ export const ControlBar = memo(function ControlBar({
             type="button"
             onClick={onNext}
             aria-label="Next track"
-            className="btn-press flex h-8 w-8 items-center justify-center rounded-md text-[#c7ccd6] hover:bg-white/[0.08] hover:text-white"
+            className="btn-press hidden min-[280px]:flex h-8 w-8 items-center justify-center rounded-md text-[#c7ccd6] hover:bg-white/[0.08] hover:text-white"
           >
             <SkipForward className="h-4 w-4" />
           </button>
@@ -310,9 +317,9 @@ export const ControlBar = memo(function ControlBar({
         </div>
 
         {/* Right: Speed, Volume (0–200%), Subtitle, FX, Fullscreen, Side Panel */}
-        <div className="flex items-center gap-1 sm:gap-1.5">
+        <div className="flex items-center gap-0.5 sm:gap-1.5">
           {/* Speed Selector */}
-          <div className="relative">
+          <div className="relative hidden min-[420px]:block">
             <button
               type="button"
               onClick={() => setSpeedMenuOpen((v) => !v)}
@@ -345,8 +352,15 @@ export const ControlBar = memo(function ControlBar({
             )}
           </div>
 
-          {/* Volume + 200% Boost Slider */}
-          <div className="hidden sm:flex items-center gap-1.5 pl-1 pr-1">
+          {/* Volume + 200% Boost Area (hover + mouse wheel adjusts volume) */}
+          <div
+            data-testid="volume-control-area"
+            onWheel={(e) => onWheelAdjustVolume(e.deltaY)}
+            onMouseEnter={() => setVolumePopoverOpen(true)}
+            onMouseLeave={() => setVolumePopoverOpen(false)}
+            title="Scroll wheel over volume area to adjust volume (0–200%)"
+            className="relative flex items-center gap-1.5 pl-0.5 pr-0.5 sm:pl-1 sm:pr-1"
+          >
             <button
               type="button"
               onClick={onToggleMute}
@@ -363,21 +377,44 @@ export const ControlBar = memo(function ControlBar({
               value={muted ? 0 : volume}
               aria-label="Volume level up to 200 percent"
               onChange={(e) => onVolumeChange(Number(e.target.value))}
-              className="rjsp-slider w-20 md:w-24"
+              className="rjsp-slider hidden sm:block w-20 md:w-24"
             />
             <span
-              className={`w-[36px] text-right font-mono text-[11px] tabular ${
+              className={`hidden sm:inline w-[36px] text-right font-mono text-[11px] tabular ${
                 volume > 1 && !muted ? 'text-[var(--accent)]' : 'text-[#9ea4b0]'
               }`}
             >
               {Math.round((muted ? 0 : volume) * 100)}%
             </span>
+
+            {/* Hover Volume Popover for narrow/compact windows (< 640px) */}
+            {volumePopoverOpen && (
+              <div className="sm:hidden absolute bottom-full left-1/2 z-50 mb-1.5 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[#24272c] px-2.5 py-1.5 shadow-2xl shadow-black/70">
+                <input
+                  type="range"
+                  min={0}
+                  max={2}
+                  step={0.05}
+                  value={muted ? 0 : volume}
+                  aria-label="Compact volume slider"
+                  onChange={(e) => onVolumeChange(Number(e.target.value))}
+                  className="rjsp-slider w-20"
+                />
+                <span
+                  className={`w-[34px] text-right font-mono text-[10.5px] tabular ${
+                    volume > 1 && !muted ? 'text-[var(--accent)]' : 'text-[#d5d9e2]'
+                  }`}
+                >
+                  {Math.round((muted ? 0 : volume) * 100)}%
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="hidden sm:block mx-0.5 h-4 w-px bg-white/10" />
 
           {/* Multi-Track Audio & Subtitle Switcher */}
-          <div className="relative">
+          <div className="relative hidden min-[340px]:block">
             <button
               type="button"
               onClick={() => {
@@ -552,7 +589,7 @@ export const ControlBar = memo(function ControlBar({
                 ? `Subtitles (offset ${subtitleOffsetMs > 0 ? '+' : ''}${subtitleOffsetMs}ms)`
                 : 'Toggle subtitles'
             }
-            className={`btn-press flex h-8 w-8 items-center justify-center rounded-md ${
+            className={`btn-press hidden min-[320px]:flex h-8 w-8 items-center justify-center rounded-md ${
               subtitlesEnabled
                 ? 'bg-[var(--accent-muted)] text-[var(--accent)]'
                 : 'text-[#a8adb8] hover:bg-white/[0.08] hover:text-white'
@@ -602,7 +639,7 @@ export const ControlBar = memo(function ControlBar({
             onClick={onToggleDrawer}
             aria-label="Toggle side panel"
             aria-pressed={drawerOpen}
-            className={`btn-press flex h-8 w-8 items-center justify-center rounded-md ${
+            className={`btn-press hidden min-[260px]:flex h-8 w-8 items-center justify-center rounded-md ${
               drawerOpen
                 ? 'bg-[var(--accent-muted)] text-[var(--accent)]'
                 : 'text-[#a8adb8] hover:bg-white/[0.08] hover:text-white'

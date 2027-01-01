@@ -13,6 +13,7 @@ interface MenuEntry {
 interface TitleBarProps {
   currentTitle: string;
   isMaximized: boolean;
+  isFullscreen: boolean;
   miniMode: boolean;
   alwaysOnTop: boolean;
   showBuildKit: boolean;
@@ -44,6 +45,7 @@ interface TitleBarProps {
 export const TitleBar = memo(function TitleBar({
   currentTitle,
   isMaximized,
+  isFullscreen,
   miniMode,
   alwaysOnTop,
   showBuildKit,
@@ -155,15 +157,19 @@ export const TitleBar = memo(function TitleBar({
 
   return (
     <header
-      className="app-drag relative z-40 flex h-10 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[#1b1d20] select-none"
+      className={`${
+        isFullscreen ? '' : 'app-drag'
+      } relative z-40 flex h-10 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] ${
+        isFullscreen ? 'bg-[#1b1d20]/92 backdrop-blur-md' : 'bg-[#1b1d20]'
+      } select-none`}
       role="banner"
     >
       {/* Left: 3D App Icon + Wordmark + Desktop Menu Bar */}
-      <div className="flex min-w-0 items-center">
+      <div className="flex min-w-0 flex-1 items-center">
         <button
           type="button"
           onClick={() => onOpenModal('about')}
-          className="app-no-drag btn-press flex min-w-0 items-center gap-2.5 pl-3 pr-2.5 h-10 hover:bg-white/[0.04]"
+          className="app-no-drag btn-press flex min-w-0 items-center gap-2 pl-2.5 sm:pl-3 pr-2 sm:pr-2.5 h-10 hover:bg-white/[0.04]"
           aria-label="About RJSP Media Player"
         >
           <img
@@ -172,7 +178,7 @@ export const TitleBar = memo(function TitleBar({
             referrerPolicy="no-referrer"
             className="h-6 w-6 shrink-0 rounded-[6px] object-cover ring-1 ring-white/15"
           />
-          <span className="truncate whitespace-nowrap text-[13px] font-semibold tracking-normal text-[#f1f2f4]">
+          <span className="hidden min-[280px]:inline truncate whitespace-nowrap text-[13px] font-semibold tracking-normal text-[#f1f2f4]">
             RJSP Media Player
           </span>
         </button>
@@ -252,7 +258,7 @@ export const TitleBar = memo(function TitleBar({
             onClick={onDownloadBuildKit}
             disabled={buildKitProgress !== null}
             aria-label="Download Windows Build Kit ZIP"
-            className="btn-press mr-1.5 flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[#26292f] px-2.5 text-[11.5px] font-medium text-[#e8ebf0] hover:bg-[#31353d] disabled:opacity-75 whitespace-nowrap shrink-0"
+            className="btn-press mr-1.5 hidden sm:flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[#26292f] px-2.5 text-[11.5px] font-medium text-[#e8ebf0] hover:bg-[#31353d] disabled:opacity-75 whitespace-nowrap shrink-0"
           >
             <Download className="h-3.5 w-3.5 text-[var(--accent)]" />
             <span>
@@ -304,7 +310,7 @@ export const TitleBar = memo(function TitleBar({
           type="button"
           onClick={onMinimize}
           aria-label="Minimize window"
-          className="btn-press flex h-full w-9 sm:w-11 items-center justify-center text-[#a8adb8] hover:bg-white/[0.08] hover:text-white"
+          className="btn-press flex h-full w-8 sm:w-11 items-center justify-center text-[#a8adb8] hover:bg-white/[0.08] hover:text-white"
         >
           <Minus className="h-3.5 w-3.5" strokeWidth={1.75} />
         </button>
@@ -312,7 +318,7 @@ export const TitleBar = memo(function TitleBar({
           type="button"
           onClick={onToggleMaximize}
           aria-label={isMaximized ? 'Restore window' : 'Maximize window'}
-          className="btn-press flex h-full w-9 sm:w-11 items-center justify-center text-[#a8adb8] hover:bg-white/[0.08] hover:text-white"
+          className="btn-press flex h-full w-8 sm:w-11 items-center justify-center text-[#a8adb8] hover:bg-white/[0.08] hover:text-white"
         >
           {isMaximized ? (
             <Copy className="h-3 w-3 -scale-x-100" strokeWidth={1.75} />
@@ -324,7 +330,7 @@ export const TitleBar = memo(function TitleBar({
           type="button"
           onClick={onClose}
           aria-label="Close window"
-          className="btn-press flex h-full w-9 sm:w-11 items-center justify-center text-[#a8adb8] hover:bg-[#c42b1c] hover:text-white"
+          className="btn-press flex h-full w-8 sm:w-11 items-center justify-center text-[#a8adb8] hover:bg-[#c42b1c] hover:text-white"
         >
           <X className="h-3.5 w-3.5" strokeWidth={1.75} />
         </button>

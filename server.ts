@@ -25,7 +25,7 @@ function formatMegabytes(bytes: number): string {
 
 function getBuildKitLocation() {
   const manifest = readVersionManifest();
-  const displayVer = manifest.displayVersion || '1.3';
+  const displayVer = manifest.displayVersion || '1.5';
   const filename = `RJSP-Media-Player-Build-Kit-v${displayVer}-win64.zip`;
   const fullPath = path.join(ROOT_DIR, 'build-kit', filename);
   return { manifest, filename, fullPath };

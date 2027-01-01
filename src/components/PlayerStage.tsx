@@ -30,7 +30,10 @@ interface PlayerStageProps {
   videoFx: VideoEffects;
   showVisualizer: boolean;
   lightweightMode: boolean;
-  miniMode: boolean;
+  compactStage: boolean;
+  isFullscreen: boolean;
+  hideCursor: boolean;
+  subtitleLiftPx: number;
   useCors: boolean;
   stageOsd: StageOsdState | null;
   showBuildKit: boolean;
@@ -38,6 +41,7 @@ interface PlayerStageProps {
   buildKitProgress: number | null;
   onTogglePlay: () => void;
   onStageInteract: () => void;
+  onWheelAdjustVolume: (deltaY: number) => void;
   onOpenLocalFiles: () => void;
   onOpenStreamModal: () => void;
   onToggleFullscreen: () => void;
@@ -57,7 +61,10 @@ export const PlayerStage = memo(function PlayerStage({
   videoFx,
   showVisualizer,
   lightweightMode,
-  miniMode,
+  compactStage,
+  isFullscreen,
+  hideCursor,
+  subtitleLiftPx,
   useCors,
   stageOsd,
   showBuildKit,
@@ -65,6 +72,7 @@ export const PlayerStage = memo(function PlayerStage({
   buildKitProgress,
   onTogglePlay,
   onStageInteract,
+  onWheelAdjustVolume,
   onOpenLocalFiles,
   onOpenStreamModal,
   onToggleFullscreen,
@@ -178,9 +186,16 @@ export const PlayerStage = memo(function PlayerStage({
   return (
     <div
       data-testid="player-stage"
-      className="relative flex flex-1 min-h-0 min-w-0 items-center justify-center overflow-hidden bg-[#121315]"
+      className={`relative flex flex-1 min-h-0 min-w-0 items-center justify-center overflow-hidden ${
+        isFullscreen ? 'bg-black' : 'bg-[#121315]'
+      } ${hideCursor ? 'cursor-none' : ''}`}
       onMouseDown={onStageInteract}
       onDoubleClick={onToggleFullscreen}
+      onWheel={(e) => {
+        if (!mediaError && !isDraggingFile) {
+          onWheelAdjustVolume(e.deltaY);
+        }
+      }}
     >
       {/* Real HTML5 video element (also drives audio playback when kind === 'audio') */}
       <video
@@ -192,7 +207,9 @@ export const PlayerStage = memo(function PlayerStage({
         style={hasFilter || hasTransform ? { filter: filterCss, transform: transformCss } : undefined}
         className={
           isVideo
-            ? `${aspectClass} ${objectFitClass} cursor-pointer bg-[#121315]`
+            ? `${aspectClass} ${objectFitClass} ${hideCursor ? 'cursor-none' : 'cursor-pointer'} ${
+                isFullscreen ? 'bg-black' : 'bg-[#121315]'
+              }`
             : 'sr-only'
         }
       />
@@ -201,9 +218,17 @@ export const PlayerStage = memo(function PlayerStage({
       {isAudio && activeItem && (
         <div
           onClick={onTogglePlay}
-          className="flex h-full w-full max-w-2xl cursor-pointer flex-col items-center justify-center px-6 py-8 text-center"
+          className={`flex h-full w-full max-w-2xl ${
+            hideCursor ? 'cursor-none' : 'cursor-pointer'
+          } flex-col items-center justify-center px-4 py-4 text-center`}
         >
-          <div className="relative mb-6 h-48 w-48 sm:h-52 sm:w-52 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[#202225] shadow-2xl shadow-black/50">
+          <div
+            className={`relative overflow-hidden border border-[var(--border-subtle)] bg-[#202225] shadow-2xl shadow-black/50 ${
+              compactStage
+                ? 'mb-2 h-16 w-16 rounded-xl'
+                : 'mb-6 h-48 w-48 sm:h-52 sm:w-52 rounded-2xl'
+            }`}
+          >
             <img
               src={activeItem.poster || APP_ICON_URL}
               alt={activeItem.title}
@@ -234,40 +259,44 @@ export const PlayerStage = memo(function PlayerStage({
 
       {/* Clean Empty Stage (no sample videos or audios bundled) */}
       {!activeItem && (
-        <div className={`flex max-w-lg flex-col items-center justify-center px-6 text-center ${miniMode ? 'py-3' : ''}`}>
+        <div className={`flex max-w-lg flex-col items-center justify-center px-4 text-center ${compactStage ? 'py-2' : 'px-6'}`}>
           <img
             src={APP_ICON_URL}
             alt="RJSP Media Player 3D icon"
             referrerPolicy="no-referrer"
-            className={`${miniMode ? 'mb-2 h-11 w-11 rounded-xl' : 'mb-5 h-20 w-20 rounded-2xl'} object-cover shadow-2xl shadow-black/60 ring-1 ring-white/15`}
+            className={`${compactStage ? 'mb-1.5 h-9 w-9 rounded-lg' : 'mb-5 h-20 w-20 rounded-2xl'} object-cover shadow-2xl shadow-black/60 ring-1 ring-white/15`}
           />
-          <h1 className={`${miniMode ? 'text-[15px]' : 'text-[22px]'} font-semibold tracking-tight text-[#f1f2f4]`}>
+          <h1 className={`${compactStage ? 'text-[13px]' : 'text-[22px]'} font-semibold tracking-tight text-[#f1f2f4]`}>
             Ready to play media
           </h1>
-          {!miniMode && (
+          {!compactStage && (
             <p className="mt-2 text-[13px] leading-relaxed text-[#9ea4b0]">
               Open any local video or audio file, drop SRT, VTT, or ASS subtitles onto the window,
               or connect directly to a cloud stream.
             </p>
           )}
-          <div className={`${miniMode ? 'mt-3' : 'mt-6'} flex flex-wrap items-center justify-center gap-2.5`}>
+          <div className={`${compactStage ? 'mt-2 gap-1.5' : 'mt-6 gap-2.5'} flex flex-wrap items-center justify-center`}>
             <button
               type="button"
               onClick={onOpenLocalFiles}
-              className="btn-press flex items-center gap-2 rounded-lg bg-[var(--accent)] px-4 py-2 text-[13px] font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-hover)] whitespace-nowrap"
+              className={`btn-press flex items-center gap-1.5 rounded-lg bg-[var(--accent)] ${
+                compactStage ? 'px-2.5 py-1 text-[11px]' : 'px-4 py-2 text-[13px]'
+              } font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-hover)] whitespace-nowrap`}
             >
-              <FolderOpen className="h-4 w-4" />
+              <FolderOpen className={compactStage ? 'h-3.5 w-3.5' : 'h-4 w-4'} />
               Open File
             </button>
             <button
               type="button"
               onClick={onOpenStreamModal}
-              className="btn-press flex items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[#26292e] px-4 py-2 text-[13px] font-medium text-[#f1f2f4] hover:bg-[#31353c] whitespace-nowrap"
+              className={`btn-press flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[#26292e] ${
+                compactStage ? 'px-2.5 py-1 text-[11px]' : 'px-4 py-2 text-[13px]'
+              } font-medium text-[#f1f2f4] hover:bg-[#31353c] whitespace-nowrap`}
             >
-              <Globe className="h-4 w-4" />
+              <Globe className={compactStage ? 'h-3.5 w-3.5' : 'h-4 w-4'} />
               Open Stream
             </button>
-            {showBuildKit && !miniMode && (
+            {showBuildKit && !compactStage && (
               <button
                 type="button"
                 onClick={onDownloadBuildKit}
@@ -281,7 +310,7 @@ export const PlayerStage = memo(function PlayerStage({
               </button>
             )}
           </div>
-          {!miniMode && (
+          {!compactStage && (
             <p className="mt-4 text-[11.5px] text-[#78808e]">
               {showBuildKit
                 ? 'Includes Windows x64 Electron runtime, FFmpeg/FFprobe codecs, DLLs, NSIS, 3D icon, and source.'
@@ -295,8 +324,8 @@ export const PlayerStage = memo(function PlayerStage({
       {subtitleStyle.enabled && activeCue && activeItem && (
         <div
           data-testid="subtitle-overlay"
-          style={{ bottom: `${subtitleStyle.bottomOffset}px` }}
-          className="pointer-events-none absolute inset-x-4 z-20 flex justify-center"
+          style={{ bottom: `${Math.max(subtitleStyle.bottomOffset, subtitleLiftPx)}px` }}
+          className="pointer-events-none absolute inset-x-4 z-20 flex justify-center transition-[bottom] duration-200"
         >
           <p
             style={{
@@ -312,7 +341,11 @@ export const PlayerStage = memo(function PlayerStage({
       )}
 
       {/* On-Screen Display (Volume, Seek, Speed, Subtitle Sync, Tracks) */}
-      <StageOsd osd={stageOsd} lightweightMode={lightweightMode} />
+      <StageOsd
+        osd={stageOsd}
+        lightweightMode={lightweightMode}
+        clearTopBar={subtitleLiftPx > 0}
+      />
 
       {/* Buffering Indicator */}
       {isBuffering && (

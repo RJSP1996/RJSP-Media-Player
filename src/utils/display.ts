@@ -26,8 +26,8 @@ export function computeDisplayProfile(
   screenHeight = viewportHeight,
   dpr = 1
 ): DisplayProfile {
-  const safeVw = Math.max(320, Math.round(viewportWidth));
-  const safeVh = Math.max(320, Math.round(viewportHeight));
+  const safeVw = Math.max(160, Math.round(viewportWidth));
+  const safeVh = Math.max(120, Math.round(viewportHeight));
   const safeSw = Math.max(safeVw, Math.round(screenWidth));
   const safeSh = Math.max(safeVh, Math.round(screenHeight));
   const safeDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
@@ -102,8 +102,8 @@ export function computeDisplayProfile(
 export function clampBoundsToWorkArea(
   bounds: { x: number; y: number; width: number; height: number },
   workArea: { x: number; y: number; width: number; height: number },
-  minWidth = 860,
-  minHeight = 560
+  minWidth = 200,
+  minHeight = 140
 ): { x: number; y: number; width: number; height: number } {
   const effectiveMinW = Math.min(minWidth, workArea.width);
   const effectiveMinH = Math.min(minHeight, workArea.height);

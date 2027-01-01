@@ -65,7 +65,7 @@ app.commandLine.appendSwitch('enable-gpu-rasterization');
 app.commandLine.appendSwitch('enable-zero-copy');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
-function clampToWorkArea(bounds, workArea, minWidth = 860, minHeight = 560) {
+function clampToWorkArea(bounds, workArea, minWidth = 200, minHeight = 140) {
   const effectiveMinW = Math.min(minWidth, workArea.width);
   const effectiveMinH = Math.min(minHeight, workArea.height);
   const width = Math.max(effectiveMinW, Math.min(Math.round(bounds.width), workArea.width));
@@ -171,8 +171,8 @@ function createWindow() {
     y: initial.y,
     width: initial.width,
     height: initial.height,
-    minWidth: 720,
-    minHeight: 480,
+    minWidth: 200,
+    minHeight: 140,
     frame: false,
     autoHideMenuBar: true,
     backgroundColor: '#18191b',
@@ -215,13 +215,13 @@ function createWindow() {
   });
 
   mainWindow.on('resize', () => {
-    if (!isMiniMode) scheduleSaveWindowState();
+    if (!isMiniMode && !mainWindow.isFullScreen()) scheduleSaveWindowState();
   });
   mainWindow.on('move', () => {
-    if (!isMiniMode) scheduleSaveWindowState();
+    if (!isMiniMode && !mainWindow.isFullScreen()) scheduleSaveWindowState();
   });
   mainWindow.on('close', () => {
-    if (!isMiniMode) flushWindowState();
+    if (!isMiniMode && !mainWindow.isFullScreen()) flushWindowState();
   });
 
   mainWindow.on('closed', () => {
@@ -365,7 +365,7 @@ ipcMain.handle('rjsp:set-mini-mode', (_event, enabled) => {
     if (mainWindow.isMaximized()) mainWindow.unmaximize();
     savedNormalBoundsBeforeMini = mainWindow.getBounds();
     isMiniMode = true;
-    mainWindow.setMinimumSize(360, 220);
+    mainWindow.setMinimumSize(200, 140);
     const display = screen.getDisplayMatching(savedNormalBoundsBeforeMini);
     const work = display.workArea;
     const miniW = Math.min(460, work.width);
@@ -377,7 +377,7 @@ ipcMain.handle('rjsp:set-mini-mode', (_event, enabled) => {
   } else {
     isMiniMode = false;
     mainWindow.setAlwaysOnTop(false);
-    mainWindow.setMinimumSize(720, 480);
+    mainWindow.setMinimumSize(200, 140);
     if (savedNormalBoundsBeforeMini) {
       const display = screen.getDisplayMatching(savedNormalBoundsBeforeMini);
       const clamped = clampToWorkArea(savedNormalBoundsBeforeMini, display.workArea);

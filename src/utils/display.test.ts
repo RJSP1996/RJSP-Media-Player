@@ -24,3 +24,11 @@ test('clamps off-screen window bounds strictly inside visible monitor work area'
   assert.equal(clamped.x, 0);
   assert.equal(clamped.y, 0);
 });
+
+test('preserves ultra-small resizable window bounds down to 200x140', () => {
+  const workArea = { x: 0, y: 0, width: 1920, height: 1040 };
+  const clamped = clampBoundsToWorkArea({ x: 100, y: 100, width: 200, height: 140 }, workArea);
+  assert.equal(clamped.width, 200);
+  assert.equal(clamped.height, 140);
+  assert.equal(computeDisplayProfile(200, 140, 1920, 1080, 1).tier, 'compact');
+});
