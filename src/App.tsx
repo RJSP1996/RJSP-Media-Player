@@ -143,6 +143,28 @@ function triggerDownload(filename: string, content: string, mime = 'text/plain;c
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function isLocalTimeBuffered(
+  video: HTMLVideoElement,
+  localSeconds: number,
+  endMargin = 0.25
+): boolean {
+  const ranges = video.buffered;
+  const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+  for (let i = 0; i < ranges.length; i++) {
+    const start = ranges.start(i);
+    const end = ranges.end(i);
+    const effectiveMargin = dur > 0 && end >= dur - 0.25 ? 0.05 : endMargin;
+    if (
+      end - start > 0.25 &&
+      localSeconds >= start - 0.02 &&
+      localSeconds <= end - effectiveMargin
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export default function App() {
   const displayProfile = useDisplayAdapt();
   const isElectron = Boolean(typeof window !== 'undefined' && window.electronAPI?.isElectron);
@@ -178,7 +200,15 @@ export default function App() {
   const pendingDirectSeekRef = useRef<number | null>(null);
   const seekCoalesceTimerRef = useRef<number>(0);
   const remuxSeekTimerRef = useRef<number>(0);
+  const bufferingTimerRef = useRef<number>(0);
+  const remuxLoadingRef = useRef<boolean>(false);
+  const pausedForSeekRef = useRef<boolean>(false);
+  const isScrubbingRef = useRef<boolean>(false);
+  const decoderRecoverySeekRef = useRef<number | null>(null);
+  const remuxFallbackAttemptedRef = useRef<boolean>(false);
+  const directSeekBurstStartRef = useRef<number>(0);
   const lastDirectSeekCommitAtRef = useRef<number>(0);
+  const lastRemuxCommitAtRef = useRef<number>(0);
   const lastStallRecoveryAtRef = useRef<number>(0);
   const lastQualityCheckRef = useRef<{ time: number; frames: number; stagnantCount: number }>({
     time: 0,
@@ -322,6 +352,26 @@ export default function App() {
     },
     []
   );
+
+  const scheduleBuffering = useCallback((delayMs = 280) => {
+    if (delayMs <= 0) {
+      window.clearTimeout(bufferingTimerRef.current);
+      bufferingTimerRef.current = 0;
+      setIsBuffering(true);
+      return;
+    }
+    if (bufferingTimerRef.current !== 0) return;
+    bufferingTimerRef.current = window.setTimeout(() => {
+      bufferingTimerRef.current = 0;
+      setIsBuffering(true);
+    }, delayMs);
+  }, []);
+
+  const clearBuffering = useCallback(() => {
+    window.clearTimeout(bufferingTimerRef.current);
+    bufferingTimerRef.current = 0;
+    setIsBuffering(false);
+  }, []);
 
   // Apply customizable accent theme CSS variables & lightweight mode class
   useEffect(() => {
@@ -557,9 +607,18 @@ export default function App() {
     seekCoalesceTimerRef.current = 0;
     window.clearTimeout(remuxSeekTimerRef.current);
     remuxSeekTimerRef.current = 0;
+    window.clearTimeout(bufferingTimerRef.current);
+    bufferingTimerRef.current = 0;
     seekTargetRef.current = null;
     pendingDirectSeekRef.current = null;
+    remuxLoadingRef.current = false;
+    pausedForSeekRef.current = false;
+    isScrubbingRef.current = false;
+    decoderRecoverySeekRef.current = null;
+    remuxFallbackAttemptedRef.current = false;
+    directSeekBurstStartRef.current = 0;
     lastDirectSeekCommitAtRef.current = 0;
+    lastRemuxCommitAtRef.current = 0;
     lastQualityCheckRef.current = { time: 0, frames: 0, stagnantCount: 0 };
 
     const loadSeq = ++loadSeqRef.current;
@@ -572,7 +631,7 @@ export default function App() {
     lastResumeWriteRef.current = 0;
 
     setMediaError(null);
-    setIsBuffering(false);
+    clearBuffering();
     setLoopA(null);
     setLoopB(null);
     setCurrentTime(0);
@@ -606,7 +665,7 @@ export default function App() {
     }
 
     setDuration(activeItem.duration || 0);
-    setIsBuffering(true);
+    scheduleBuffering(220);
     attachMediaElement(shouldUseCors);
 
     const hasPendingDirectResume =
@@ -832,17 +891,17 @@ export default function App() {
 
             if (remuxUrl) {
               usingRemuxRef.current = true;
+              remuxLoadingRef.current = true;
               remuxOffsetRef.current = resumeStart;
               resumedItemIdRef.current = activeItem.id;
               if (resumeStart > 0) {
+                lastUiTimeRef.current = resumeStart;
+                currentTimeRef.current = resumeStart;
                 setCurrentTime(resumeStart);
                 triggerOsd('info', 'Resumed', formatDuration(resumeStart));
               }
               video.src = remuxUrl;
               video.load();
-              if (isPlayingRef.current) {
-                playVideoSafely(video, shouldUseCors);
-              }
               return;
             }
           }
@@ -927,13 +986,40 @@ export default function App() {
   const handleNextRef = useRef(handleNext);
   handleNextRef.current = handleNext;
 
-  const commitDirectSeek = useCallback((video: HTMLVideoElement, targetSeconds: number) => {
-    pendingDirectSeekRef.current = null;
-    lastDirectSeekCommitAtRef.current = performance.now();
-    if (Math.abs(video.currentTime - targetSeconds) > 0.05) {
-      video.currentTime = targetSeconds;
-    }
-  }, []);
+  const commitDirectSeek = useCallback(
+    (
+      video: HTMLVideoElement,
+      targetSeconds: number,
+      opts?: { pauseBeforeSeek?: boolean; useFastSeek?: boolean }
+    ) => {
+      pendingDirectSeekRef.current = null;
+      lastDirectSeekCommitAtRef.current = performance.now();
+      if (Math.abs(video.currentTime - targetSeconds) <= 0.05) {
+        if (
+          pausedForSeekRef.current &&
+          !isScrubbingRef.current &&
+          isPlayingRef.current &&
+          video.paused
+        ) {
+          pausedForSeekRef.current = false;
+          playVideoSafely(video, shouldUseCors);
+        }
+        return;
+      }
+      if (opts?.pauseBeforeSeek && !video.paused) {
+        pausedForSeekRef.current = true;
+        video.pause();
+      }
+      const fastSeekFn = (video as HTMLVideoElement & { fastSeek?: (time: number) => void })
+        .fastSeek;
+      if (opts?.useFastSeek && typeof fastSeekFn === 'function') {
+        fastSeekFn.call(video, targetSeconds);
+      } else {
+        video.currentTime = targetSeconds;
+      }
+    },
+    [playVideoSafely, shouldUseCors]
+  );
 
   // Wire native <video> element events + per-file resume timestamp saving/restoring
   useEffect(() => {
@@ -948,8 +1034,10 @@ export default function App() {
       // Avoid snapping UI playhead backwards while a user scrub/seek is still settling
       if (
         video.seeking ||
+        isScrubbingRef.current ||
         pendingDirectSeekRef.current !== null ||
-        remuxSeekTimerRef.current !== 0
+        remuxSeekTimerRef.current !== 0 ||
+        remuxLoadingRef.current
       ) {
         return;
       }
@@ -963,6 +1051,11 @@ export default function App() {
       if (shouldLoopAB(t, curLoopA, curLoopB) && curLoopA !== null) {
         if (!usingRemuxRef.current) {
           commitDirectSeek(video, curLoopA);
+        } else {
+          const localA = curLoopA - remuxOffsetRef.current;
+          if (localA >= 0 && isLocalTimeBuffered(video, localA, 0.25)) {
+            commitDirectSeek(video, localA);
+          }
         }
         lastUiTimeRef.current = curLoopA;
         currentTimeRef.current = curLoopA;
@@ -970,8 +1063,8 @@ export default function App() {
         return;
       }
 
-      if (!video.paused && video.readyState >= 3) {
-        setIsBuffering(false);
+      if (!video.paused && video.readyState >= 2) {
+        clearBuffering();
       }
 
       // 5Hz UI quantization reduces React render churn by 50% while keeping scrubber & cues responsive
@@ -992,7 +1085,8 @@ export default function App() {
     const onLoadedMeta = () => {
       const item = activeItemRef.current;
       if (!item) return;
-      setIsBuffering(false);
+      remuxLoadingRef.current = false;
+      clearBuffering();
       if (!video.preservesPitch) video.preservesPitch = true;
       if (video.playbackRate !== playbackRateRef.current) {
         video.playbackRate = playbackRateRef.current;
@@ -1034,7 +1128,16 @@ export default function App() {
         });
       }
 
-      if (
+      if (decoderRecoverySeekRef.current !== null && !usingRemuxRef.current) {
+        const recoverSec = decoderRecoverySeekRef.current;
+        decoderRecoverySeekRef.current = null;
+        if (recoverSec > 0 && (effectiveDur === 0 || recoverSec < effectiveDur - 0.5)) {
+          commitDirectSeek(video, recoverSec, { pauseBeforeSeek: true });
+          lastUiTimeRef.current = recoverSec;
+          currentTimeRef.current = recoverSec;
+          setCurrentTime(recoverSec);
+        }
+      } else if (
         rememberPositionRef.current &&
         !usingRemuxRef.current &&
         resumedItemIdRef.current !== item.id &&
@@ -1051,14 +1154,22 @@ export default function App() {
         }
       }
 
-      if (isPlayingRef.current && video.paused) {
+      if (
+        !isScrubbingRef.current &&
+        !video.seeking &&
+        isPlayingRef.current &&
+        video.paused
+      ) {
+        pausedForSeekRef.current = false;
         playVideoSafely(video, shouldUseCors);
       }
     };
 
     const onPause = () => {
       const item = activeItemRef.current;
-      if (!item) return;
+      if (!item || pausedForSeekRef.current || isScrubbingRef.current || remuxLoadingRef.current) {
+        return;
+      }
       const t = usingRemuxRef.current ? remuxOffsetRef.current + video.currentTime : video.currentTime;
       const totalDur =
         Number.isFinite(video.duration) && video.duration > 0 ? video.duration : durationRef.current;
@@ -1066,55 +1177,85 @@ export default function App() {
     };
 
     const onSeeking = () => {
+      // Do not flash a buffering overlay while a seek is actively jumping frames
       if (!activeItemRef.current) return;
-      if (video.readyState < 3) {
-        setIsBuffering(true);
-      }
     };
 
     const onSeeked = () => {
       if (!activeItemRef.current) return;
-      const queuedTarget = pendingDirectSeekRef.current;
-      if (queuedTarget !== null) {
-        window.clearTimeout(seekCoalesceTimerRef.current);
-        seekCoalesceTimerRef.current = 0;
-        commitDirectSeek(video, queuedTarget);
+      // If a rapid-tap burst timer is still accumulating taps, wait for it instead of intermediate seeks
+      if (pendingDirectSeekRef.current !== null && seekCoalesceTimerRef.current === 0) {
+        const queuedTarget = pendingDirectSeekRef.current;
+        commitDirectSeek(video, queuedTarget, {
+          pauseBeforeSeek: isScrubbingRef.current,
+        });
         return;
       }
 
-      seekTargetRef.current = null;
-      if (video.readyState >= 2 || video.paused) {
-        setIsBuffering(false);
+      if (pendingDirectSeekRef.current === null) {
+        seekTargetRef.current = null;
       }
-      if (isPlayingRef.current && video.paused) {
+      if (video.readyState >= 2 || video.paused) {
+        clearBuffering();
+      }
+      if (
+        !isScrubbingRef.current &&
+        pendingDirectSeekRef.current === null &&
+        remuxSeekTimerRef.current === 0 &&
+        isPlayingRef.current &&
+        video.paused &&
+        video.readyState >= 2
+      ) {
+        pausedForSeekRef.current = false;
         playVideoSafely(video, shouldUseCors);
       }
+    };
+
+    const onLoadedData = () => {
+      if (!activeItemRef.current) return;
+      remuxLoadingRef.current = false;
+      clearBuffering();
     };
 
     const onCanPlay = () => {
       if (!activeItemRef.current) return;
-      setIsBuffering(false);
+      remuxLoadingRef.current = false;
+      clearBuffering();
       if (!video.preservesPitch) video.preservesPitch = true;
       if (video.playbackRate !== playbackRateRef.current) {
         video.playbackRate = playbackRateRef.current;
       }
-      if (isPlayingRef.current && video.paused) {
+      if (
+        !isScrubbingRef.current &&
+        !video.seeking &&
+        pendingDirectSeekRef.current === null &&
+        remuxSeekTimerRef.current === 0 &&
+        isPlayingRef.current &&
+        video.paused
+      ) {
+        pausedForSeekRef.current = false;
         playVideoSafely(video, shouldUseCors);
       }
     };
-    const onWaiting = () => setIsBuffering(true);
+    const onWaiting = () => {
+      if (!activeItemRef.current || isScrubbingRef.current || video.seeking) return;
+      scheduleBuffering(900);
+    };
     const onStalled = () => {
-      if (!activeItemRef.current) return;
-      if (video.readyState < 3) {
-        setIsBuffering(true);
+      if (!activeItemRef.current || isScrubbingRef.current || video.seeking) return;
+      if (video.readyState < 2) {
+        scheduleBuffering(900);
       }
     };
     const onPlaying = () => {
-      setIsBuffering(false);
+      remuxLoadingRef.current = false;
+      pausedForSeekRef.current = false;
+      clearBuffering();
       setMediaError(null);
       if (shouldUseCors && needsWebAudioDspRef.current) ensureContext();
     };
     const onEnded = () => {
+      clearBuffering();
       const item = activeItemRef.current;
       if (item && rememberPositionRef.current) {
         const totalDur =
@@ -1124,9 +1265,50 @@ export default function App() {
       handleNextRef.current();
     };
     const onError = () => {
-      if (!activeItemRef.current) return;
+      const item = activeItemRef.current;
+      if (!item) return;
       if (!video.currentSrc && !video.getAttribute('src')) return;
-      setIsBuffering(false);
+
+      // Automatic FFmpeg remux fallback if direct HTML5/MediaFoundation decode fails in Electron
+      if (
+        !usingRemuxRef.current &&
+        !remuxFallbackAttemptedRef.current &&
+        window.electronAPI?.getRemuxStreamUrl
+      ) {
+        remuxFallbackAttemptedRef.current = true;
+        const resumeAt = currentTimeRef.current;
+        const loadSeq = loadSeqRef.current;
+        const remuxSeq = ++remuxSeqRef.current;
+        remuxLoadingRef.current = true;
+        scheduleBuffering(200);
+        void window.electronAPI
+          .getRemuxStreamUrl({
+            source: item.nativePath || item.url,
+            startSeconds: resumeAt,
+            audioStreamIndex: remuxAudioIndexRef.current,
+            kind: item.kind,
+          })
+          .then((remuxUrl) => {
+            if (loadSeq !== loadSeqRef.current || remuxSeq !== remuxSeqRef.current) return;
+            if (!remuxUrl || !videoRef.current) {
+              remuxLoadingRef.current = false;
+              clearBuffering();
+              setIsPlaying(false);
+              setMediaError(
+                'This format or stream could not be decoded in the current environment.'
+              );
+              return;
+            }
+            usingRemuxRef.current = true;
+            remuxOffsetRef.current = resumeAt;
+            videoRef.current.src = remuxUrl;
+            videoRef.current.load();
+          });
+        return;
+      }
+
+      remuxLoadingRef.current = false;
+      clearBuffering();
       setIsPlaying(false);
       setMediaError(
         'This format or stream could not be decoded in the current environment. Try MP4/WebM/MP3 or load it in the native Windows desktop app.'
@@ -1135,6 +1317,7 @@ export default function App() {
 
     video.addEventListener('timeupdate', onTimeUpdate);
     video.addEventListener('loadedmetadata', onLoadedMeta);
+    video.addEventListener('loadeddata', onLoadedData);
     video.addEventListener('seeking', onSeeking);
     video.addEventListener('seeked', onSeeked);
     video.addEventListener('canplay', onCanPlay);
@@ -1162,6 +1345,7 @@ export default function App() {
     return () => {
       video.removeEventListener('timeupdate', onTimeUpdate);
       video.removeEventListener('loadedmetadata', onLoadedMeta);
+      video.removeEventListener('loadeddata', onLoadedData);
       video.removeEventListener('seeking', onSeeking);
       video.removeEventListener('seeked', onSeeked);
       video.removeEventListener('canplay', onCanPlay);
@@ -1183,9 +1367,11 @@ export default function App() {
     commitDirectSeek,
     recordResumePosition,
     triggerOsd,
+    scheduleBuffering,
+    clearBuffering,
   ]);
 
-  // Frozen-video-frame watchdog: detects if audio/playhead advances while video decoder stops presenting frames after rapid seeks
+  // Frozen-video-frame watchdog: detects if audio/playhead advances while video decoder stops presenting frames
   useEffect(() => {
     if (!isPlaying || activeItem?.kind !== 'video') {
       lastQualityCheckRef.current = { time: 0, frames: 0, stagnantCount: 0 };
@@ -1200,8 +1386,11 @@ export default function App() {
         video.paused ||
         video.seeking ||
         video.readyState < 2 ||
+        video.videoWidth === 0 ||
+        isScrubbingRef.current ||
         pendingDirectSeekRef.current !== null ||
-        remuxSeekTimerRef.current !== 0
+        remuxSeekTimerRef.current !== 0 ||
+        remuxLoadingRef.current
       ) {
         lastQualityCheckRef.current.stagnantCount = 0;
         return;
@@ -1211,11 +1400,13 @@ export default function App() {
         typeof video.getVideoPlaybackQuality === 'function'
           ? video.getVideoPlaybackQuality()
           : null;
-      const totalFrames = quality?.totalVideoFrames ?? 0;
+      const webkitFrames =
+        (video as HTMLVideoElement & { webkitDecodedFrameCount?: number }).webkitDecodedFrameCount ?? 0;
+      const totalFrames = quality?.totalVideoFrames ?? webkitFrames;
       const curT = video.currentTime;
       const prev = lastQualityCheckRef.current;
 
-      if (prev.time > 0 && curT - prev.time >= 0.6 && totalFrames > 0 && totalFrames === prev.frames) {
+      if (prev.time > 0 && curT - prev.time >= 0.45 && totalFrames <= prev.frames) {
         const nextStagnant = prev.stagnantCount + 1;
         lastQualityCheckRef.current = { time: curT, frames: totalFrames, stagnantCount: nextStagnant };
 
@@ -1229,7 +1420,7 @@ export default function App() {
             const resumeAt = remuxOffsetRef.current + curT;
             const loadSeq = loadSeqRef.current;
             const remuxSeq = ++remuxSeqRef.current;
-            remuxOffsetRef.current = resumeAt;
+            remuxLoadingRef.current = true;
             void window.electronAPI
               .getRemuxStreamUrl({
                 source: item.nativePath || item.url,
@@ -1240,24 +1431,28 @@ export default function App() {
               .then((remuxUrl) => {
                 if (loadSeq !== loadSeqRef.current || remuxSeq !== remuxSeqRef.current) return;
                 if (!remuxUrl || !videoRef.current) return;
+                remuxOffsetRef.current = resumeAt;
                 videoRef.current.src = remuxUrl;
                 videoRef.current.load();
-                if (isPlayingRef.current) {
-                  playVideoSafely(videoRef.current, shouldUseCors);
-                }
               });
           } else {
-            // Re-nudge Chromium's video decoder onto a fresh frame without losing playhead
-            video.currentTime = Math.max(0, curT + 0.04);
+            // Perform a full decoder pipeline reset at the exact timestamp to clear GPU/D3D11 frame stalls
+            const currentSrc = video.currentSrc || video.src;
+            if (currentSrc) {
+              decoderRecoverySeekRef.current = curT;
+              video.pause();
+              video.src = currentSrc;
+              video.load();
+            }
           }
         }
       } else {
         lastQualityCheckRef.current = { time: curT, frames: totalFrames, stagnantCount: 0 };
       }
-    }, 1200);
+    }, 900);
 
     return () => window.clearInterval(timer);
-  }, [isPlaying, activeItem?.kind, shouldUseCors, playVideoSafely]);
+  }, [isPlaying, activeItem?.kind]);
 
   // Persist latest timestamp cleanly when closing window or navigating away
   useEffect(() => {
@@ -1359,6 +1554,8 @@ export default function App() {
 
   const handleTogglePlay = useCallback(() => {
     if (!activeItemRef.current) return;
+    pausedForSeekRef.current = false;
+    isScrubbingRef.current = false;
     ensureContext();
     setIsPlaying((p) => !p);
   }, [ensureContext]);
@@ -1372,8 +1569,14 @@ export default function App() {
     seekCoalesceTimerRef.current = 0;
     window.clearTimeout(remuxSeekTimerRef.current);
     remuxSeekTimerRef.current = 0;
+    clearBuffering();
     seekTargetRef.current = null;
     pendingDirectSeekRef.current = null;
+    remuxLoadingRef.current = false;
+    pausedForSeekRef.current = false;
+    isScrubbingRef.current = false;
+    directSeekBurstStartRef.current = 0;
+    lastRemuxCommitAtRef.current = 0;
     setIsPlaying(false);
     lastUiTimeRef.current = -1;
     currentTimeRef.current = 0;
@@ -1386,13 +1589,17 @@ export default function App() {
       }
     }
     showToast('Stopped');
-  }, [recordResumePosition, showToast]);
+  }, [recordResumePosition, clearBuffering, showToast]);
 
   const handleSeek = useCallback(
-    (timeSeconds: number) => {
+    (timeSeconds: number, opts?: { scrubbing?: boolean }) => {
       const dur = durationRef.current;
       const item = activeItemRef.current;
       const clamped = Math.max(0, Math.min(dur || 0, timeSeconds));
+      const scrubbing = Boolean(opts?.scrubbing);
+      const wasScrubbing = isScrubbingRef.current;
+      isScrubbingRef.current = scrubbing;
+
       seekTargetRef.current = clamped;
       lastUiTimeRef.current = clamped;
       currentTimeRef.current = clamped;
@@ -1406,15 +1613,84 @@ export default function App() {
         dur > 0 ? (clamped / dur) * 100 : undefined
       );
 
+      const video = videoRef.current;
+
+      // For FFmpeg remux streams, first try instant in-memory seek inside already-buffered range (0ms, VLC-like)
       if (usingRemuxRef.current && window.electronAPI && item) {
+        const localTarget = clamped - remuxOffsetRef.current;
+        const canSeekInBuffer =
+          Boolean(video) &&
+          !remuxLoadingRef.current &&
+          localTarget >= 0 &&
+          isLocalTimeBuffered(video!, localTarget, 0.35);
+
+        if (canSeekInBuffer && video) {
+          window.clearTimeout(remuxSeekTimerRef.current);
+          remuxSeekTimerRef.current = 0;
+          const now = performance.now();
+          if (scrubbing) {
+            if (!video.paused) {
+              pausedForSeekRef.current = true;
+              video.pause();
+            }
+            pendingDirectSeekRef.current = localTarget;
+            if (seekCoalesceTimerRef.current === 0) {
+              seekCoalesceTimerRef.current = window.setTimeout(() => {
+                seekCoalesceTimerRef.current = 0;
+                const t = pendingDirectSeekRef.current;
+                if (t !== null && !video.seeking) {
+                  commitDirectSeek(video, t, { pauseBeforeSeek: true });
+                }
+              }, 100);
+            }
+            return;
+          }
+
+          if (
+            !video.seeking &&
+            seekCoalesceTimerRef.current === 0 &&
+            now - lastDirectSeekCommitAtRef.current >= 65
+          ) {
+            commitDirectSeek(video, localTarget, { pauseBeforeSeek: false });
+            return;
+          }
+
+          pendingDirectSeekRef.current = localTarget;
+          window.clearTimeout(seekCoalesceTimerRef.current);
+          const flushBufferedRemuxSeek = () => {
+            seekCoalesceTimerRef.current = 0;
+            const t = pendingDirectSeekRef.current;
+            if (t === null) return;
+            if (!video.seeking || video.readyState === 0) {
+              commitDirectSeek(video, t, { pauseBeforeSeek: isScrubbingRef.current });
+            } else {
+              seekCoalesceTimerRef.current = window.setTimeout(flushBufferedRemuxSeek, 60);
+            }
+          };
+          seekCoalesceTimerRef.current = window.setTimeout(
+            flushBufferedRemuxSeek,
+            wasScrubbing ? 0 : 55
+          );
+          return;
+        }
+
+        // Outside buffered window: pause old stream cleanly and spawn FFmpeg immediately on single seeks or coalesce bursts
+        window.clearTimeout(seekCoalesceTimerRef.current);
+        seekCoalesceTimerRef.current = 0;
+        pendingDirectSeekRef.current = null;
+        if (video && !video.paused) {
+          pausedForSeekRef.current = true;
+          video.pause();
+        }
         const probeTarget = item.nativePath || item.url;
         const loadSeq = loadSeqRef.current;
         const remuxSeq = ++remuxSeqRef.current;
-        remuxOffsetRef.current = clamped;
-        setIsBuffering(true);
-        window.clearTimeout(remuxSeekTimerRef.current);
-        remuxSeekTimerRef.current = window.setTimeout(() => {
+        const now = performance.now();
+
+        const startRemuxAtTarget = () => {
           remuxSeekTimerRef.current = 0;
+          remuxLoadingRef.current = true;
+          lastRemuxCommitAtRef.current = performance.now();
           void window.electronAPI
             ?.getRemuxStreamUrl({
               source: probeTarget,
@@ -1424,50 +1700,118 @@ export default function App() {
             })
             .then((remuxUrl) => {
               if (loadSeq !== loadSeqRef.current || remuxSeq !== remuxSeqRef.current) return;
-              const video = videoRef.current;
-              if (!remuxUrl || !video) return;
-              seekTargetRef.current = null;
-              video.src = remuxUrl;
-              video.load();
-              if (isPlayingRef.current) {
-                playVideoSafely(video, shouldUseCors);
+              const v = videoRef.current;
+              if (!remuxUrl || !v) {
+                remuxLoadingRef.current = false;
+                return;
               }
+              remuxOffsetRef.current = clamped;
+              seekTargetRef.current = null;
+              v.src = remuxUrl;
+              v.load();
             });
-        }, 160);
+        };
+
+        window.clearTimeout(remuxSeekTimerRef.current);
+        remuxSeekTimerRef.current = 0;
+
+        if (!scrubbing) {
+          scheduleBuffering(850);
+        }
+
+        const shouldCommitRemuxImmediately =
+          wasScrubbing ||
+          (!scrubbing &&
+            !remuxLoadingRef.current &&
+            now - lastRemuxCommitAtRef.current >= 220);
+
+        if (shouldCommitRemuxImmediately) {
+          startRemuxAtTarget();
+        } else {
+          const delayMs = scrubbing ? 280 : 130;
+          remuxSeekTimerRef.current = window.setTimeout(startRemuxAtTarget, delayMs);
+        }
         return;
       }
 
-      const video = videoRef.current;
       if (!video) return;
 
       const now = performance.now();
-      const canSeekImmediately =
-        !video.seeking &&
-        seekCoalesceTimerRef.current === 0 &&
-        now - lastDirectSeekCommitAtRef.current >= 90;
 
-      if (canSeekImmediately) {
-        commitDirectSeek(video, clamped);
+      if (scrubbing) {
+        if (!video.paused) {
+          pausedForSeekRef.current = true;
+          video.pause();
+        }
+        pendingDirectSeekRef.current = clamped;
+        if (seekCoalesceTimerRef.current === 0) {
+          seekCoalesceTimerRef.current = window.setTimeout(() => {
+            seekCoalesceTimerRef.current = 0;
+            const target = pendingDirectSeekRef.current;
+            if (target !== null && !video.seeking) {
+              const targetBuffered = isLocalTimeBuffered(video, target, 0.15);
+              commitDirectSeek(video, target, {
+                pauseBeforeSeek: true,
+                useFastSeek: !targetBuffered,
+              });
+            }
+          }, 110);
+        }
         return;
       }
 
-      // Coalesce rapid slider drags / repeated ArrowRight taps so decoder never gets overlapping seeks
+      const canSeekImmediately =
+        !wasScrubbing &&
+        !video.seeking &&
+        seekCoalesceTimerRef.current === 0 &&
+        now - lastDirectSeekCommitAtRef.current >= 65;
+
+      if (canSeekImmediately) {
+        directSeekBurstStartRef.current = 0;
+        commitDirectSeek(video, clamped, { pauseBeforeSeek: false });
+        return;
+      }
+
+      // Coalesce rapid slider releases & repeated ArrowRight bursts to prevent Chromium decoder deadlocks
       pendingDirectSeekRef.current = clamped;
+      if (directSeekBurstStartRef.current === 0) {
+        directSeekBurstStartRef.current = now;
+      }
+
+      // During a long continuous key hold (>280ms), commit an exact preview frame smoothly without keyframe snap-back
+      if (now - directSeekBurstStartRef.current >= 280 && !video.seeking) {
+        directSeekBurstStartRef.current = now;
+        window.clearTimeout(seekCoalesceTimerRef.current);
+        seekCoalesceTimerRef.current = 0;
+        commitDirectSeek(video, clamped, { pauseBeforeSeek: false, useFastSeek: false });
+        return;
+      }
+
+      if (wasScrubbing && video.seeking) {
+        // Let onSeeked commit final exact seek immediately as soon as fastSeek finishes
+        window.clearTimeout(seekCoalesceTimerRef.current);
+        seekCoalesceTimerRef.current = 0;
+        directSeekBurstStartRef.current = 0;
+        pendingDirectSeekRef.current = clamped;
+        return;
+      }
+
       window.clearTimeout(seekCoalesceTimerRef.current);
       const flushCoalescedSeek = () => {
         seekCoalesceTimerRef.current = 0;
+        directSeekBurstStartRef.current = 0;
         const target = pendingDirectSeekRef.current;
         if (target === null) return;
         if (!video.seeking || video.readyState === 0) {
-          commitDirectSeek(video, target);
+          commitDirectSeek(video, target, { pauseBeforeSeek: isScrubbingRef.current });
         } else {
-          // Safety re-arm in case browser swallows a seeked event during rapid scrubbing
-          seekCoalesceTimerRef.current = window.setTimeout(flushCoalescedSeek, 180);
+          // Safety re-arm if Chromium hasn't finished prior seek yet
+          seekCoalesceTimerRef.current = window.setTimeout(flushCoalescedSeek, 90);
         }
       };
-      seekCoalesceTimerRef.current = window.setTimeout(flushCoalescedSeek, 90);
+      seekCoalesceTimerRef.current = window.setTimeout(flushCoalescedSeek, wasScrubbing ? 0 : 50);
     },
-    [chapters, shouldUseCors, playVideoSafely, commitDirectSeek, triggerOsd]
+    [chapters, commitDirectSeek, triggerOsd, scheduleBuffering]
   );
 
   const handleSetSpeed = useCallback(
@@ -1516,8 +1860,8 @@ export default function App() {
         const remuxSeq = ++remuxSeqRef.current;
         remuxAudioIndexRef.current = track.index;
         usingRemuxRef.current = true;
-        remuxOffsetRef.current = pos;
-        setIsBuffering(true);
+        remuxLoadingRef.current = true;
+        scheduleBuffering(220);
         void window.electronAPI
           .getRemuxStreamUrl({
             source: item.nativePath || item.url,
@@ -1528,19 +1872,20 @@ export default function App() {
           .then((remuxUrl) => {
             if (loadSeq !== loadSeqRef.current || remuxSeq !== remuxSeqRef.current) return;
             const video = videoRef.current;
-            if (!remuxUrl || !video) return;
+            if (!remuxUrl || !video) {
+              remuxLoadingRef.current = false;
+              return;
+            }
+            remuxOffsetRef.current = pos;
             video.src = remuxUrl;
             video.load();
-            if (isPlayingRef.current) {
-              playVideoSafely(video, shouldUseCors);
-            }
           });
         return;
       }
 
       selectNativeAudioTrack(videoRef.current, track.index);
     },
-    [audioTracks, shouldUseCors, playVideoSafely, triggerOsd]
+    [audioTracks, triggerOsd, scheduleBuffering]
   );
 
   const handleCycleAudioTrack = useCallback(() => {

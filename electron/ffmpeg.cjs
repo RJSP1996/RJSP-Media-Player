@@ -46,6 +46,7 @@ const MEDIA_MIME_TYPES = {
   '.m4v': 'video/mp4',
   '.mov': 'video/quicktime',
   '.webm': 'video/webm',
+  '.mkv': 'video/webm',
   '.ogv': 'video/ogg',
   '.mp3': 'audio/mpeg',
   '.wav': 'audio/wav',
@@ -88,6 +89,7 @@ class FfmpegEngine {
     this.server = null;
     this.activeProcesses = new Set();
     this.activeRemuxEntry = null;
+    this.remuxRequestSeq = 0;
     this.probeCache = new Map();
   }
 
@@ -238,8 +240,14 @@ class FfmpegEngine {
               (!NATIVE_HTML5_VIDEO_CODECS.has(videoCodec) || isHighBitDepth);
             const audioNeedsTranscode =
               Boolean(primaryAudioCodec) && !NATIVE_HTML5_AUDIO_CODECS.has(primaryAudioCodec);
+            const isNativeWebmInMkv =
+              ext === 'mkv' &&
+              !isHighBitDepth &&
+              ['vp8', 'vp9', 'av1', 'theora'].includes(videoCodec) &&
+              (!primaryAudioCodec || ['opus', 'vorbis', 'flac', 'mp3'].includes(primaryAudioCodec));
             const containerNeedsRemux =
-              isRemoteStream || (ext !== '' && !NATIVE_HTML5_CONTAINERS.has(ext));
+              isRemoteStream ||
+              (ext !== '' && !NATIVE_HTML5_CONTAINERS.has(ext) && !isNativeWebmInMkv);
 
             const needsRemux =
               Boolean(this.ffmpegPath) &&
@@ -420,6 +428,7 @@ class FfmpegEngine {
       stream.on('error', () => {
         if (!res.writableEnded) res.end();
       });
+      res.on('error', destroyStream);
       req.on('close', destroyStream);
       res.on('close', destroyStream);
       stream.pipe(res);
@@ -444,6 +453,7 @@ class FfmpegEngine {
     stream.on('error', () => {
       if (!res.writableEnded) res.end();
     });
+    res.on('error', destroyStream);
     req.on('close', destroyStream);
     res.on('close', destroyStream);
     stream.pipe(res);
@@ -485,7 +495,12 @@ class FfmpegEngine {
       const startSec = Math.max(0, Number(reqUrl.searchParams.get('start') || 0));
       const kind = reqUrl.searchParams.get('kind') === 'audio' ? 'audio' : 'video';
       const audioParam = reqUrl.searchParams.get('audio');
+      const reqSeq = req.method === 'HEAD' ? this.remuxRequestSeq : ++this.remuxRequestSeq;
       const probe = await this.probeMedia(source);
+      if (req.method !== 'HEAD' && (reqSeq !== this.remuxRequestSeq || req.destroyed || res.destroyed)) {
+        if (!res.writableEnded) res.end();
+        return;
+      }
 
       const isRtsp = /^rtsp:\/\//i.test(source);
       const isAudioOnly = kind === 'audio' || !probe?.videoCodec;
@@ -504,7 +519,7 @@ class FfmpegEngine {
       } else {
         args.push(
           '-probesize',
-          '512k',
+          '768k',
           '-analyzeduration',
           '500000',
           '-fflags',
@@ -512,10 +527,6 @@ class FfmpegEngine {
         );
       }
       if (startSec > 0 && !isRtsp) {
-        // Prevent audio-ahead-of-video desync when stream-copying video on seek
-        if (canCopyVideo) {
-          args.push('-noaccurate_seek');
-        }
         args.push('-ss', String(startSec));
       }
       args.push('-i', source);
@@ -533,7 +544,7 @@ class FfmpegEngine {
           '-b:a',
           '256k',
           '-af',
-          'aresample=async=1:min_hard_comp=0.100000:first_pts=0',
+          'aresample=async=1:min_hard_comp=0.100000',
           '-avoid_negative_ts',
           'make_zero',
           '-muxdelay',
@@ -541,7 +552,7 @@ class FfmpegEngine {
           '-muxpreload',
           '0',
           '-frag_duration',
-          '500000',
+          '250000',
           '-flush_packets',
           '1',
           '-movflags',
@@ -578,7 +589,7 @@ class FfmpegEngine {
             '-crf',
             '21',
             '-g',
-            '48',
+            '24',
             '-keyint_min',
             '24',
             '-maxrate',
@@ -609,10 +620,11 @@ class FfmpegEngine {
             '-b:a',
             '192k',
             '-af',
-            'aresample=async=1:min_hard_comp=0.100000:first_pts=0'
+            'aresample=async=1:min_hard_comp=0.100000'
           );
         }
 
+        // 200ms fragment flush ensures fMP4 moof chunks stream promptly after seek without waiting a full GOP
         args.push(
           '-avoid_negative_ts',
           'make_zero',
@@ -621,7 +633,7 @@ class FfmpegEngine {
           '-muxpreload',
           '0',
           '-frag_duration',
-          '500000',
+          '200000',
           '-flush_packets',
           '1',
           '-movflags',
@@ -648,6 +660,11 @@ class FfmpegEngine {
         const prev = this.activeRemuxEntry;
         this.activeRemuxEntry = null;
         this.activeProcesses.delete(prev.proc);
+        try {
+          prev.proc.stdout?.unpipe(prev.res);
+        } catch {
+          // Ignore
+        }
         if (!prev.proc.killed) {
           try {
             prev.proc.kill('SIGKILL');
@@ -655,9 +672,9 @@ class FfmpegEngine {
             // Ignore
           }
         }
-        if (!prev.res.writableEnded) {
+        if (!prev.res.destroyed) {
           try {
-            prev.res.end();
+            prev.res.destroy();
           } catch {
             // Ignore
           }
@@ -680,6 +697,11 @@ class FfmpegEngine {
           this.activeRemuxEntry = null;
         }
         this.activeProcesses.delete(proc);
+        try {
+          proc.stdout?.unpipe(res);
+        } catch {
+          // Ignore
+        }
         if (!proc.killed) {
           try {
             proc.kill('SIGKILL');

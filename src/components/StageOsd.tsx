@@ -27,7 +27,6 @@ export function StageOsd({ osd, lightweightMode, clearTopBar = false }: StageOsd
 
   return (
     <div
-      key={osd.id}
       data-testid="stage-osd"
       role="status"
       aria-live="polite"

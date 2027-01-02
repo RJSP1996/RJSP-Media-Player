@@ -50,7 +50,7 @@ interface ControlBarProps {
   onStop: () => void;
   onPrevious: () => void;
   onNext: () => void;
-  onSeek: (timeSeconds: number) => void;
+  onSeek: (timeSeconds: number, opts?: { scrubbing?: boolean }) => void;
   onVolumeChange: (vol: number) => void;
   onToggleMute: () => void;
   onSetSpeed: (rate: number) => void;
@@ -128,7 +128,34 @@ export const ControlBar = memo(function ControlBar({
   const [tracksMenuOpen, setTracksMenuOpen] = useState(false);
   const [chaptersMenuOpen, setChaptersMenuOpen] = useState(false);
   const [volumePopoverOpen, setVolumePopoverOpen] = useState(false);
+  const [scrubTime, setScrubTime] = useState<number | null>(null);
+  const isScrubbingRef = useRef(false);
+  const hasDraggedRef = useRef(false);
+  const pointerDownXRef = useRef<number | null>(null);
+  const latestScrubValRef = useRef<number | null>(null);
   const footerRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const finishScrub = () => {
+      if (!isScrubbingRef.current) return;
+      const wasDragged = hasDraggedRef.current;
+      isScrubbingRef.current = false;
+      hasDraggedRef.current = false;
+      pointerDownXRef.current = null;
+      const finalTime = latestScrubValRef.current;
+      latestScrubValRef.current = null;
+      setScrubTime(null);
+      if (wasDragged && finalTime !== null) {
+        onSeek(finalTime, { scrubbing: false });
+      }
+    };
+    window.addEventListener('pointerup', finishScrub, { passive: true });
+    window.addEventListener('pointercancel', finishScrub, { passive: true });
+    return () => {
+      window.removeEventListener('pointerup', finishScrub);
+      window.removeEventListener('pointercancel', finishScrub);
+    };
+  }, [onSeek]);
 
   const anyMenuOpen = speedMenuOpen || tracksMenuOpen || chaptersMenuOpen;
   useEffect(() => {
@@ -156,15 +183,16 @@ export const ControlBar = memo(function ControlBar({
   }, [anyMenuOpen]);
 
   const safeDuration = duration > 0 ? duration : 0;
-  const progressPercent = safeDuration > 0 ? Math.min(100, (currentTime / safeDuration) * 100) : 0;
+  const displayTime = scrubTime !== null ? scrubTime : currentTime;
+  const progressPercent = safeDuration > 0 ? Math.min(100, (displayTime / safeDuration) * 100) : 0;
   const loopAPct = loopA !== null && safeDuration > 0 ? (loopA / safeDuration) * 100 : null;
   const loopBPct = loopB !== null && safeDuration > 0 ? (loopB / safeDuration) * 100 : null;
 
   const hoverChapter =
     hoverTime !== null && chapters.length > 0 ? findActiveChapter(chapters, hoverTime) : null;
   const activeChapterId = useMemo(
-    () => (chaptersMenuOpen && chapters.length > 0 ? findActiveChapter(chapters, currentTime)?.id : null),
-    [chaptersMenuOpen, chapters, currentTime]
+    () => (chaptersMenuOpen && chapters.length > 0 ? findActiveChapter(chapters, displayTime)?.id : null),
+    [chaptersMenuOpen, chapters, displayTime]
   );
 
   const chapterTicks = useMemo(() => {
@@ -197,7 +225,7 @@ export const ControlBar = memo(function ControlBar({
       {/* Timeline Scrubber Row */}
       <div className="mb-1.5 sm:mb-2 flex items-center gap-2 sm:gap-3">
         <span className="hidden min-[300px]:block w-[40px] sm:w-[46px] shrink-0 text-right font-mono text-[10.5px] sm:text-[11px] text-[#c7ccd6] tabular">
-          {formatDuration(currentTime)}
+          {formatDuration(displayTime)}
         </span>
 
         <div
@@ -234,10 +262,39 @@ export const ControlBar = memo(function ControlBar({
             min={0}
             max={safeDuration || 100}
             step={0.1}
-            value={isLive ? 100 : Math.min(currentTime, safeDuration || 100)}
+            value={isLive ? 100 : Math.min(displayTime, safeDuration || 100)}
             disabled={safeDuration <= 0 || isLive}
             aria-label="Seek timeline"
-            onChange={(e) => onSeek(Number(e.target.value))}
+            onPointerDown={(e) => {
+              if (safeDuration <= 0 || isLive) return;
+              isScrubbingRef.current = true;
+              hasDraggedRef.current = false;
+              pointerDownXRef.current = e.clientX;
+              latestScrubValRef.current = null;
+            }}
+            onPointerMove={(e) => {
+              if (
+                !isScrubbingRef.current ||
+                hasDraggedRef.current ||
+                pointerDownXRef.current === null
+              ) {
+                return;
+              }
+              if (Math.abs(e.clientX - pointerDownXRef.current) > 3) {
+                hasDraggedRef.current = true;
+              }
+            }}
+            onChange={(e) => {
+              const nextVal = Number(e.target.value);
+              if (isScrubbingRef.current && hasDraggedRef.current) {
+                latestScrubValRef.current = nextVal;
+                setScrubTime(nextVal);
+                onSeek(nextVal, { scrubbing: true });
+              } else {
+                latestScrubValRef.current = null;
+                onSeek(nextVal, { scrubbing: false });
+              }
+            }}
             className="rjsp-slider relative z-10 w-full opacity-95"
           />
 

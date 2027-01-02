@@ -63,6 +63,7 @@ let pendingStartupFiles = process.argv.slice(1).filter((a) => !a.startsWith('-')
 // Enable hardware rasterization for smooth low-CPU playback without zero-copy frame pool stalls
 app.commandLine.appendSwitch('enable-gpu-rasterization');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+app.commandLine.appendSwitch('disable-background-media-suspend');
 
 function clampToWorkArea(bounds, workArea, minWidth = 200, minHeight = 140) {
   const effectiveMinW = Math.min(minWidth, workArea.width);
