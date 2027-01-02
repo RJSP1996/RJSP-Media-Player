@@ -22,6 +22,8 @@ export interface MediaAudioTrack {
   language?: string;
   codec?: string;
   channels?: number;
+  isDefault?: boolean;
+  source?: 'ffmpeg' | 'hls' | 'native';
 }
 
 export interface MediaSubtitleTrack {

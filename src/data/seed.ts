@@ -121,6 +121,7 @@ export const KEYBOARD_SHORTCUTS = [
   { key: 'G / H', action: 'Subtitle sync delay -50ms / +50ms' },
   { key: '[ / ]', action: 'Decrease / increase playback speed' },
   { key: 'L', action: 'Cycle repeat mode (Off / All / One)' },
+  { key: 'B', action: 'Cycle audio track (multi-audio)' },
   { key: 'P', action: 'Toggle side panel drawer' },
   { key: 'N', action: 'Next track in queue' },
   { key: 'O', action: 'Open local media file' },

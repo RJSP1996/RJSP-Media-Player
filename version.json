@@ -1,10 +1,10 @@
 {
   "appName": "RJSP Media Player",
   "author": "(RJSP) Rodney Jan S. Parian",
-  "version": "1.5.0",
-  "displayVersion": "1.5",
-  "buildKitVersion": "1.5",
-  "buildNumber": 6,
+  "version": "1.6.0",
+  "displayVersion": "1.6",
+  "buildKitVersion": "1.6",
+  "buildNumber": 7,
   "channel": "Release",
-  "releaseDate": "2027-01-01"
+  "releaseDate": "2027-01-02"
 }

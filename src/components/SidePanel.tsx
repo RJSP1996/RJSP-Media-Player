@@ -15,6 +15,7 @@ import {
   GripVertical,
   ArrowUp,
   ArrowDown,
+  Check,
 } from 'lucide-react';
 import { EQ_FREQUENCIES, EQ_PRESETS } from '../data/seed';
 import { formatDuration } from '../utils/playlist';
@@ -24,6 +25,7 @@ import type {
   AudioEqState,
   CloudStream,
   DrawerTab,
+  MediaAudioTrack,
   MediaItem,
   ResumeEntry,
   SubtitleCue,
@@ -71,7 +73,11 @@ interface SidePanelProps {
   onDeleteStream: (id: string) => void;
   onOpenAddStreamModal: () => void;
 
-  // Audio Equalizer
+  // Audio Tracks & Equalizer
+  audioTracks: MediaAudioTrack[];
+  activeAudioTrackId: string | null;
+  onSelectAudioTrack: (trackId: string) => void;
+  onCycleAudioTrack: () => void;
   eq: AudioEqState;
   onUpdateEq: (patch: Partial<AudioEqState>) => void;
   onApplyEqPreset: (presetId: string) => void;
@@ -118,6 +124,10 @@ export const SidePanel = memo(function SidePanel({
   onEnqueueStream,
   onDeleteStream,
   onOpenAddStreamModal,
+  audioTracks,
+  activeAudioTrackId,
+  onSelectAudioTrack,
+  onCycleAudioTrack,
   eq,
   onUpdateEq,
   onApplyEqPreset,
@@ -139,11 +149,26 @@ export const SidePanel = memo(function SidePanel({
     );
   }, [queue, queueQuery]);
 
+  const queueIndexMap = useMemo(() => {
+    const map = new Map<string, number>();
+    queue.forEach((item, idx) => map.set(item.id, idx));
+    return map;
+  }, [queue]);
+
   const filteredCues = useMemo(() => {
     const q = cueQuery.trim().toLowerCase();
     if (!q) return subtitles;
     return subtitles.filter((cue) => cue.text.toLowerCase().includes(q));
   }, [subtitles, cueQuery]);
+
+  const shiftedFilteredCues = useMemo(
+    () =>
+      filteredCues.map((cue) => ({
+        cue,
+        shifted: shiftSubtitleCue(cue, subtitleOffsetMs),
+      })),
+    [filteredCues, subtitleOffsetMs]
+  );
 
   const filteredStreams = useMemo(() => {
     const q = streamQuery.trim().toLowerCase();
@@ -265,7 +290,7 @@ export const SidePanel = memo(function SidePanel({
               <ul className="divide-y divide-[var(--border-subtle)]">
                 {filteredQueue.map((item) => {
                   const isActive = item.id === activeId;
-                  const trueIdx = queue.findIndex((q) => q.id === item.id);
+                  const trueIdx = queueIndexMap.get(item.id) ?? -1;
                   const canReorder = !queueQuery.trim();
                   const resumeSec = getResumeTimeForItem(resumeMap, item);
                   const resumePct =
@@ -559,8 +584,7 @@ export const SidePanel = memo(function SidePanel({
               </div>
             ) : (
               <ul className="divide-y divide-[var(--border-subtle)]">
-                {filteredCues.map((cue) => {
-                  const shifted = shiftSubtitleCue(cue, subtitleOffsetMs);
+                {shiftedFilteredCues.map(({ cue, shifted }) => {
                   const isActive = cue.id === activeCueId;
                   return (
                     <li
@@ -696,9 +720,62 @@ export const SidePanel = memo(function SidePanel({
           </div>
         )}
 
-        {/* AUDIO 10-BAND EQUALIZER TAB */}
+        {/* AUDIO TRACKS & 10-BAND EQUALIZER TAB */}
         {activeTab === 'audio' && (
           <div className="space-y-4 p-3.5">
+            {/* Multi-Audio Track Switcher (VLC-style) */}
+            <div className="rounded-lg bg-[#181a1d] p-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-[12.5px] font-semibold text-[#f1f2f4]">Audio Track</h3>
+                  <p className="text-[11px] text-[#8d95a4]">
+                    {audioTracks.length > 1
+                      ? `${audioTracks.length} audio streams available`
+                      : audioTracks.length === 1
+                        ? 'Single audio stream detected'
+                        : 'Default audio output'}
+                  </p>
+                </div>
+                {audioTracks.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={onCycleAudioTrack}
+                    className="btn-press rounded-md border border-[var(--border-strong)] bg-[#2a2d33] px-2.5 py-1 text-[11px] font-medium text-[#e8ebf0] hover:bg-[#343840] whitespace-nowrap shrink-0"
+                  >
+                    Cycle (B)
+                  </button>
+                )}
+              </div>
+
+              {audioTracks.length > 0 ? (
+                <div className="mt-2.5 space-y-1">
+                  {audioTracks.map((tr) => {
+                    const active = tr.id === activeAudioTrackId;
+                    return (
+                      <button
+                        key={tr.id}
+                        type="button"
+                        onClick={() => onSelectAudioTrack(tr.id)}
+                        className={`btn-press flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-[11.5px] ${
+                          active
+                            ? 'bg-[var(--accent-muted)] text-[var(--accent)] font-medium'
+                            : 'text-[#d5d9e2] hover:bg-white/[0.06]'
+                        }`}
+                      >
+                        <span className="truncate">{tr.label}</span>
+                        {active && <Check className="h-3.5 w-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="mt-2 text-[11px] leading-relaxed text-[#78808e]">
+                  Multi-audio switching activates automatically for HLS streams, browser-exposed
+                  tracks, or MKV/MP4 files in the Windows Electron app.
+                </p>
+              )}
+            </div>
+
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-[13px] font-semibold text-[#f1f2f4]">10-Band Equalizer</h3>

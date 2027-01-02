@@ -125,18 +125,27 @@ export const PlayerStage = memo(function PlayerStage({
 
       const barWidth = (w - gap * (barCount - 1)) / barCount;
 
-      for (let i = 0; i < barCount; i++) {
+      // Batch accent and neutral bars into two fill passes to minimize canvas state churn
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      for (let i = 0; i < barCount; i += 3) {
         const ratio =
           isPlaying && hasLiveEnergy ? Math.max(0.08, (freqData[i] ?? 0) / 255) : 0.08;
         const barH = Math.max(4, Math.round(ratio * (h - 6)));
-        const x = i * (barWidth + gap);
-        const y = h - barH;
-
-        ctx.fillStyle = i % 3 === 0 ? accent : 'rgba(225, 228, 234, 0.55)';
-        ctx.beginPath();
-        ctx.roundRect(x, y, barWidth, barH, 2);
-        ctx.fill();
+        ctx.roundRect(i * (barWidth + gap), h - barH, barWidth, barH, 2);
       }
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(225, 228, 234, 0.55)';
+      ctx.beginPath();
+      for (let i = 0; i < barCount; i++) {
+        if (i % 3 === 0) continue;
+        const ratio =
+          isPlaying && hasLiveEnergy ? Math.max(0.08, (freqData[i] ?? 0) / 255) : 0.08;
+        const barH = Math.max(4, Math.round(ratio * (h - 6)));
+        ctx.roundRect(i * (barWidth + gap), h - barH, barWidth, barH, 2);
+      }
+      ctx.fill();
     };
 
     const onVisibilityChange = () => {
@@ -202,6 +211,7 @@ export const PlayerStage = memo(function PlayerStage({
         key={useCors ? 'cors' : 'nocors'}
         ref={videoRef}
         playsInline
+        preload="metadata"
         crossOrigin={useCors ? 'anonymous' : undefined}
         onClick={onTogglePlay}
         style={hasFilter || hasTransform ? { filter: filterCss, transform: transformCss } : undefined}

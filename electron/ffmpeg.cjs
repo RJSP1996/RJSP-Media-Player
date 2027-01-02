@@ -247,21 +247,36 @@ class FfmpegEngine {
                 containerNeedsRemux ||
                 audioStreams.length > 1);
 
+            const formatChannelLayout = (channels) => {
+              if (typeof channels !== 'number' || channels <= 0) return '';
+              if (channels === 1) return 'Mono';
+              if (channels === 2) return 'Stereo';
+              if (channels === 6) return '5.1';
+              if (channels === 8) return '7.1';
+              return `${channels}ch`;
+            };
+
             const audioTracks = audioStreams.map((s, idx) => {
               const lang = s.tags?.language ? String(s.tags.language).toUpperCase() : '';
               const title = s.tags?.title ? String(s.tags.title) : '';
               const codec = s.codec_name ? String(s.codec_name).toUpperCase() : 'AUDIO';
+              const channels = typeof s.channels === 'number' ? s.channels : undefined;
+              const layout = formatChannelLayout(channels);
+              const isDefault = s.disposition?.default === 1;
               const parts = [`Track ${idx + 1}`];
               if (lang) parts.push(lang);
-              if (title) parts.push(title);
-              parts.push(`(${codec})`);
+              if (title && title.toUpperCase() !== lang) parts.push(title);
+              parts.push(`(${layout ? `${codec} · ${layout}` : codec})`);
+              if (isDefault) parts.push('Default');
               return {
                 id: `audio-${s.index}`,
                 index: s.index,
                 label: parts.join(' · '),
                 language: lang || undefined,
-                codec,
-                channels: typeof s.channels === 'number' ? s.channels : undefined,
+                codec: codec.toLowerCase(),
+                channels,
+                isDefault,
+                source: 'ffmpeg',
               };
             });
 
@@ -396,7 +411,7 @@ class FfmpegEngine {
         res.end();
         return;
       }
-      const stream = fs.createReadStream(filePath, { start, end });
+      const stream = fs.createReadStream(filePath, { start, end, highWaterMark: 128 * 1024 });
       stream.on('error', () => {
         if (!res.writableEnded) res.end();
       });
@@ -415,7 +430,7 @@ class FfmpegEngine {
       res.end();
       return;
     }
-    const stream = fs.createReadStream(filePath);
+    const stream = fs.createReadStream(filePath, { highWaterMark: 128 * 1024 });
     stream.on('error', () => {
       if (!res.writableEnded) res.end();
     });
@@ -549,7 +564,14 @@ class FfmpegEngine {
           );
         }
 
-        const canCopyAudio = probe.audioCodec === 'aac';
+        const selectedTrack =
+          audioParam !== null && /^\d+$/.test(audioParam)
+            ? probe?.audioTracks?.find((t) => String(t.index) === audioParam)
+            : probe?.audioTracks?.[0];
+        const selectedAudioCodec = String(
+          selectedTrack?.codec || probe?.audioCodec || ''
+        ).toLowerCase();
+        const canCopyAudio = selectedAudioCodec === 'aac';
         if (canCopyAudio) {
           args.push('-c:a', 'copy');
         } else {

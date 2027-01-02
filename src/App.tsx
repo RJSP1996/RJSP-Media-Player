@@ -49,6 +49,14 @@ import {
   serializeSrt,
   serializeVtt,
 } from './utils/subtitles';
+import {
+  formatAudioTrackLabel,
+  getNativeAudioTrackList,
+  getNextAudioTrack,
+  pickPreferredAudioTrack,
+  readNativeAudioTracks,
+  selectNativeAudioTrack,
+} from './utils/audioTracks';
 import type {
   ActiveModal,
   AppSettings,
@@ -151,9 +159,11 @@ export default function App() {
   const osdTimerRef = useRef<number>(0);
   const osdSeqRef = useRef<number>(1);
   const loadSeqRef = useRef<number>(0);
+  const remuxSeqRef = useRef<number>(0);
   const usingRemuxRef = useRef<boolean>(false);
   const remuxOffsetRef = useRef<number>(0);
   const remuxAudioIndexRef = useRef<number | undefined>(undefined);
+  const audioTracksSourceRef = useRef<'none' | 'ffmpeg' | 'hls' | 'native'>('none');
   const resumedItemIdRef = useRef<string | null>(null);
   const lastResumeWriteRef = useRef<number>(0);
   const isPlayingRef = useRef<boolean>(false);
@@ -314,14 +324,17 @@ export default function App() {
     root.classList.toggle('lightweight-mode', settings.lightweightMode);
   }, [settings.accent, settings.lightweightMode]);
 
-  // Persist user preferences, queue, resume timestamps, streams & EQ
+  // Persist user preferences, queue, resume timestamps, streams & EQ (debounced for slider smoothness)
   useEffect(() => {
     if (!settings.rememberPosition) return;
-    try {
-      localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(settings));
-    } catch {
-      // Ignore storage quota errors
-    }
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(settings));
+      } catch {
+        // Ignore storage quota errors
+      }
+    }, 250);
+    return () => window.clearTimeout(timer);
   }, [settings]);
 
   useEffect(() => {
@@ -343,11 +356,14 @@ export default function App() {
   }, [streams]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.eq, JSON.stringify(eq));
-    } catch {
-      // Ignore storage quota errors
-    }
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEYS.eq, JSON.stringify(eq));
+      } catch {
+        // Ignore storage quota errors
+      }
+    }, 250);
+    return () => window.clearTimeout(timer);
   }, [eq]);
 
   // Auto-collapse drawer when window shrinks or after idle playback
@@ -517,9 +533,11 @@ export default function App() {
     }
 
     const loadSeq = ++loadSeqRef.current;
+    remuxSeqRef.current += 1;
     usingRemuxRef.current = false;
     remuxOffsetRef.current = 0;
     remuxAudioIndexRef.current = undefined;
+    audioTracksSourceRef.current = 'none';
     resumedItemIdRef.current = null;
     lastResumeWriteRef.current = 0;
 
@@ -578,10 +596,13 @@ export default function App() {
           const hls = new HlsLib({
             enableWorker: true,
             lowLatencyMode: false,
+            capLevelToPlayerSize: true,
             backBufferLength: 30,
             maxBufferLength: 30,
             maxMaxBufferLength: 60,
+            maxBufferSize: 60 * 1000 * 1000,
           });
+          let mediaErrorRecovered = false;
           hlsRef.current = hls;
           hls.loadSource(sourceUrl);
           hls.attachMedia(video);
@@ -596,14 +617,33 @@ export default function App() {
 
           hls.on(HlsLib.Events.AUDIO_TRACKS_UPDATED, (_e, data) => {
             if (loadSeq !== loadSeqRef.current) return;
+            audioTracksSourceRef.current = 'hls';
             const mapped: MediaAudioTrack[] = data.audioTracks.map((t, idx) => ({
               id: `hls-audio-${t.id}`,
               index: t.id,
-              label: t.name || t.lang || `Audio ${idx + 1}`,
+              label: formatAudioTrackLabel({
+                order: idx + 1,
+                language: t.lang,
+                title: t.name,
+                codec: t.audioCodec,
+                channels: t.channels ? Number(t.channels) : undefined,
+                isDefault: t.default,
+              }),
               language: t.lang,
+              codec: t.audioCodec,
+              channels: t.channels ? Number(t.channels) : undefined,
+              isDefault: Boolean(t.default),
+              source: 'hls',
             }));
             setAudioTracks(mapped);
-            setActiveAudioTrackId(`hls-audio-${hls.audioTrack}`);
+            setActiveAudioTrackId(
+              hls.audioTrack >= 0 ? `hls-audio-${hls.audioTrack}` : mapped[0]?.id ?? null
+            );
+          });
+
+          hls.on(HlsLib.Events.AUDIO_TRACK_SWITCHED, (_e, data) => {
+            if (loadSeq !== loadSeqRef.current) return;
+            setActiveAudioTrackId(`hls-audio-${data.id}`);
           });
 
           hls.on(HlsLib.Events.SUBTITLE_TRACKS_UPDATED, (_e, data) => {
@@ -623,6 +663,11 @@ export default function App() {
 
           hls.on(HlsLib.Events.ERROR, (_event, data) => {
             if (data.fatal && loadSeq === loadSeqRef.current) {
+              if (data.type === HlsLib.ErrorTypes.MEDIA_ERROR && !mediaErrorRecovered) {
+                mediaErrorRecovered = true;
+                hls.recoverMediaError();
+                return;
+              }
               setIsBuffering(false);
               setIsPlaying(false);
               setMediaError(
@@ -683,10 +728,12 @@ export default function App() {
             return;
           }
 
-          setAudioTracks(probe.audioTracks);
+          const preferredAudio = pickPreferredAudioTrack(probe.audioTracks);
           if (probe.audioTracks.length > 0) {
-            setActiveAudioTrackId(probe.audioTracks[0].id);
-            remuxAudioIndexRef.current = probe.audioTracks[0].index;
+            audioTracksSourceRef.current = 'ffmpeg';
+            setAudioTracks(probe.audioTracks);
+            setActiveAudioTrackId(preferredAudio?.id ?? probe.audioTracks[0].id);
+            remuxAudioIndexRef.current = preferredAudio?.index ?? probe.audioTracks[0].index;
           }
           setSubtitleTracks(probe.subtitleTracks);
           setChapters(probe.chapters);
@@ -730,7 +777,7 @@ export default function App() {
             const remuxUrl = await api.getRemuxStreamUrl({
               source: probeTarget,
               startSeconds: resumeStart,
-              audioStreamIndex: probe.audioTracks[0]?.index,
+              audioStreamIndex: preferredAudio?.index ?? probe.audioTracks[0]?.index,
               kind: activeItem.kind,
             });
             if (loadSeq !== loadSeqRef.current) return;
@@ -852,6 +899,17 @@ export default function App() {
       setIsBuffering(false);
       video.preservesPitch = true;
       video.playbackRate = playbackRateRef.current;
+
+      // Detect native HTML5 multi-audio tracks (e.g., Safari/Edge/Chromium experimental)
+      if (!hlsRef.current && audioTracksSourceRef.current !== 'ffmpeg') {
+        const native = readNativeAudioTracks(video);
+        if (native.tracks.length > 0) {
+          audioTracksSourceRef.current = 'native';
+          setAudioTracks(native.tracks);
+          setActiveAudioTrackId(native.activeId);
+        }
+      }
+
       const videoDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
       const curDuration = durationRef.current;
       const effectiveDur = usingRemuxRef.current ? curDuration || videoDur : videoDur || curDuration;
@@ -949,6 +1007,20 @@ export default function App() {
     video.addEventListener('ended', onEnded);
     video.addEventListener('error', onError);
 
+    const nativeAudioList = getNativeAudioTrackList(video);
+    const syncNativeTracks = () => {
+      if (hlsRef.current || audioTracksSourceRef.current === 'ffmpeg') return;
+      const native = readNativeAudioTracks(video);
+      if (native.tracks.length > 0) {
+        audioTracksSourceRef.current = 'native';
+        setAudioTracks(native.tracks);
+        setActiveAudioTrackId(native.activeId);
+      }
+    };
+    nativeAudioList?.addEventListener?.('addtrack', syncNativeTracks);
+    nativeAudioList?.addEventListener?.('removetrack', syncNativeTracks);
+    nativeAudioList?.addEventListener?.('change', syncNativeTracks);
+
     return () => {
       video.removeEventListener('timeupdate', onTimeUpdate);
       video.removeEventListener('loadedmetadata', onLoadedMeta);
@@ -958,6 +1030,9 @@ export default function App() {
       video.removeEventListener('playing', onPlaying);
       video.removeEventListener('ended', onEnded);
       video.removeEventListener('error', onError);
+      nativeAudioList?.removeEventListener?.('addtrack', syncNativeTracks);
+      nativeAudioList?.removeEventListener?.('removetrack', syncNativeTracks);
+      nativeAudioList?.removeEventListener?.('change', syncNativeTracks);
     };
   }, [
     activeItem,
@@ -1111,6 +1186,8 @@ export default function App() {
 
       if (usingRemuxRef.current && window.electronAPI && item) {
         const probeTarget = item.nativePath || item.url;
+        const loadSeq = loadSeqRef.current;
+        const remuxSeq = ++remuxSeqRef.current;
         remuxOffsetRef.current = clamped;
         setIsBuffering(true);
         void window.electronAPI
@@ -1121,6 +1198,7 @@ export default function App() {
             kind: item.kind,
           })
           .then((remuxUrl) => {
+            if (loadSeq !== loadSeqRef.current || remuxSeq !== remuxSeqRef.current) return;
             const video = videoRef.current;
             if (!remuxUrl || !video) return;
             video.src = remuxUrl;
@@ -1165,15 +1243,24 @@ export default function App() {
       const item = activeItemRef.current;
       if (!track) return;
       setActiveAudioTrackId(trackId);
-      triggerOsd('track', 'Audio Stream', track.label);
+      triggerOsd('track', 'Audio Track', track.label);
 
-      if (hlsRef.current) {
-        hlsRef.current.audioTrack = track.index;
+      if (track.source === 'hls' || hlsRef.current) {
+        if (hlsRef.current) {
+          hlsRef.current.audioTrack = track.index;
+        }
+        return;
+      }
+
+      if (track.source === 'native') {
+        selectNativeAudioTrack(videoRef.current, track.index);
         return;
       }
 
       if (window.electronAPI && item) {
         const pos = currentTimeRef.current;
+        const loadSeq = loadSeqRef.current;
+        const remuxSeq = ++remuxSeqRef.current;
         remuxAudioIndexRef.current = track.index;
         usingRemuxRef.current = true;
         remuxOffsetRef.current = pos;
@@ -1186,6 +1273,7 @@ export default function App() {
             kind: item.kind,
           })
           .then((remuxUrl) => {
+            if (loadSeq !== loadSeqRef.current || remuxSeq !== remuxSeqRef.current) return;
             const video = videoRef.current;
             if (!remuxUrl || !video) return;
             video.src = remuxUrl;
@@ -1194,10 +1282,28 @@ export default function App() {
               playVideoSafely(video, shouldUseCors);
             }
           });
+        return;
       }
+
+      selectNativeAudioTrack(videoRef.current, track.index);
     },
     [audioTracks, shouldUseCors, playVideoSafely, triggerOsd]
   );
+
+  const handleCycleAudioTrack = useCallback(() => {
+    if (audioTracks.length === 0) {
+      triggerOsd('track', 'Audio Track', 'Default audio output');
+      return;
+    }
+    if (audioTracks.length === 1) {
+      triggerOsd('track', 'Audio Track', `${audioTracks[0].label} (only track)`);
+      return;
+    }
+    const next = getNextAudioTrack(audioTracks, activeAudioTrackId);
+    if (next) {
+      handleSelectAudioTrack(next.id);
+    }
+  }, [audioTracks, activeAudioTrackId, handleSelectAudioTrack, triggerOsd]);
 
   const handleSelectSubtitleTrack = useCallback(
     async (trackId: string | null) => {
@@ -1992,6 +2098,10 @@ export default function App() {
         case 'L':
           handleCycleRepeat();
           break;
+        case 'b':
+        case 'B':
+          handleCycleAudioTrack();
+          break;
         case 'p':
         case 'P':
           setDrawerOpen((d) => !d);
@@ -2026,6 +2136,7 @@ export default function App() {
     handleShiftSubtitle,
     handleSetSpeed,
     handleCycleRepeat,
+    handleCycleAudioTrack,
     handleNext,
     handleOpenLocalFiles,
     triggerOsd,
@@ -2186,6 +2297,10 @@ export default function App() {
           onSetSpeed={handleSetSpeed}
           onSnapshot={handleSnapshot}
           onToggleMute={handleToggleMute}
+          audioTracks={audioTracks}
+          activeAudioTrackId={activeAudioTrackId}
+          onSelectAudioTrack={handleSelectAudioTrack}
+          onCycleAudioTrack={handleCycleAudioTrack}
         />
       </div>
 
@@ -2256,6 +2371,10 @@ export default function App() {
           onEnqueueStream={handleEnqueueStream}
           onDeleteStream={handleDeleteStream}
           onOpenAddStreamModal={handleOpenStreamModal}
+          audioTracks={audioTracks}
+          activeAudioTrackId={activeAudioTrackId}
+          onSelectAudioTrack={handleSelectAudioTrack}
+          onCycleAudioTrack={handleCycleAudioTrack}
           eq={eq}
           onUpdateEq={handleUpdateEq}
           onApplyEqPreset={handleApplyEqPreset}
@@ -2317,6 +2436,7 @@ export default function App() {
           subtitleTracks={subtitleTracks}
           activeSubtitleTrackId={activeSubtitleTrackId}
           onSelectAudioTrack={handleSelectAudioTrack}
+          onCycleAudioTrack={handleCycleAudioTrack}
           onSelectSubtitleTrack={handleSelectSubtitleTrackSync}
           onLoadSubtitleFile={handleOpenSubtitleFileSync}
           onTogglePlay={handleTogglePlay}

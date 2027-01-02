@@ -1,13 +1,15 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import { Minus, Square, Copy, X, Download, Pin, PinOff, PanelBottomClose } from 'lucide-react';
+import { Minus, Square, Copy, X, Download, Pin, PinOff, PanelBottomClose, Check } from 'lucide-react';
 import { APP_ICON_URL } from '../data/seed';
-import type { ActiveModal, DrawerTab } from '../types/media';
+import type { ActiveModal, DrawerTab, MediaAudioTrack } from '../types/media';
 
 interface MenuEntry {
   label: string;
   shortcut?: string;
   action: () => void;
   divider?: boolean;
+  checked?: boolean;
+  disabled?: boolean;
 }
 
 interface TitleBarProps {
@@ -40,6 +42,10 @@ interface TitleBarProps {
   onSetSpeed: (rate: number) => void;
   onSnapshot: () => void;
   onToggleMute: () => void;
+  audioTracks: MediaAudioTrack[];
+  activeAudioTrackId: string | null;
+  onSelectAudioTrack: (trackId: string) => void;
+  onCycleAudioTrack: () => void;
 }
 
 export const TitleBar = memo(function TitleBar({
@@ -72,6 +78,10 @@ export const TitleBar = memo(function TitleBar({
   onSetSpeed,
   onSnapshot,
   onToggleMute,
+  audioTracks,
+  activeAudioTrackId,
+  onSelectAudioTrack,
+  onCycleAudioTrack,
 }: TitleBarProps) {
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
@@ -123,7 +133,33 @@ export const TitleBar = memo(function TitleBar({
       { label: 'Reset Offset (0ms)', action: onResetSubtitle },
     ],
     Audio: [
-      { label: '10-Band Equalizer', action: () => onOpenDrawerTab('audio') },
+      ...(audioTracks.length > 0
+        ? [
+            ...audioTracks.map((tr) => ({
+              label: tr.label,
+              checked: tr.id === activeAudioTrackId,
+              action: () => onSelectAudioTrack(tr.id),
+            })),
+            ...(audioTracks.length > 1
+              ? [
+                  {
+                    label: 'Cycle Audio Track',
+                    shortcut: 'B',
+                    action: onCycleAudioTrack,
+                    divider: true,
+                  },
+                ]
+              : []),
+          ]
+        : [
+            {
+              label: 'Audio Track (Default)',
+              checked: true,
+              disabled: true,
+              action: () => undefined,
+            },
+          ]),
+      { label: '10-Band Equalizer', action: () => onOpenDrawerTab('audio'), divider: true },
       { label: 'Mute / Unmute', shortcut: 'M', action: onToggleMute },
     ],
     Video: [
@@ -222,15 +258,28 @@ export const TitleBar = memo(function TitleBar({
                         <button
                           type="button"
                           role="menuitem"
+                          disabled={entry.disabled}
                           onClick={() => {
+                            if (entry.disabled) return;
                             setOpenMenu(null);
                             entry.action();
                           }}
-                          className="btn-press flex w-full items-center justify-between gap-4 px-3 py-1.5 text-left text-[12px] text-[#e1e4ea] hover:bg-[var(--accent-muted)] hover:text-white"
+                          className={`btn-press flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-[12px] ${
+                            entry.checked
+                              ? 'text-[var(--accent)] font-medium hover:bg-[var(--accent-muted)]'
+                              : 'text-[#e1e4ea] hover:bg-[var(--accent-muted)] hover:text-white'
+                          } ${entry.disabled ? 'opacity-65 cursor-default' : ''}`}
                         >
-                          <span className="truncate">{entry.label}</span>
+                          <span className="flex min-w-0 items-center gap-2">
+                            <Check
+                              className={`h-3.5 w-3.5 shrink-0 ${
+                                entry.checked ? 'opacity-100 text-[var(--accent)]' : 'opacity-0'
+                              }`}
+                            />
+                            <span className="truncate">{entry.label}</span>
+                          </span>
                           {entry.shortcut && (
-                            <span className="font-mono text-[11px] text-[#838a98] tabular">
+                            <span className="shrink-0 font-mono text-[11px] text-[#838a98] tabular">
                               {entry.shortcut}
                             </span>
                           )}

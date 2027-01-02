@@ -25,6 +25,15 @@ export function upsertResumeEntry(
     return next;
   }
 
+  const existing = map[key];
+  if (
+    existing &&
+    Math.abs(existing.time - time) < 1 &&
+    Math.abs(existing.duration - duration) < 1
+  ) {
+    return map;
+  }
+
   const next: Record<string, ResumeEntry> = {
     ...map,
     [key]: { key, time, duration, updatedAt: now },

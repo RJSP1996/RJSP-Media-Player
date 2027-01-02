@@ -1,4 +1,4 @@
-import { memo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Play,
   Pause,
@@ -69,6 +69,7 @@ interface ControlBarProps {
   subtitleTracks: MediaSubtitleTrack[];
   activeSubtitleTrackId: string | null;
   onSelectAudioTrack: (trackId: string) => void;
+  onCycleAudioTrack: () => void;
   onSelectSubtitleTrack: (trackId: string | null) => void;
   onLoadSubtitleFile: () => void;
   onWheelAdjustVolume: (deltaY: number) => void;
@@ -116,6 +117,7 @@ export const ControlBar = memo(function ControlBar({
   subtitleTracks,
   activeSubtitleTrackId,
   onSelectAudioTrack,
+  onCycleAudioTrack,
   onSelectSubtitleTrack,
   onLoadSubtitleFile,
   onWheelAdjustVolume,
@@ -126,11 +128,44 @@ export const ControlBar = memo(function ControlBar({
   const [tracksMenuOpen, setTracksMenuOpen] = useState(false);
   const [chaptersMenuOpen, setChaptersMenuOpen] = useState(false);
   const [volumePopoverOpen, setVolumePopoverOpen] = useState(false);
+  const footerRef = useRef<HTMLElement | null>(null);
+
+  const anyMenuOpen = speedMenuOpen || tracksMenuOpen || chaptersMenuOpen;
+  useEffect(() => {
+    if (!anyMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (!footerRef.current?.contains(e.target as Node)) {
+        setSpeedMenuOpen(false);
+        setTracksMenuOpen(false);
+        setChaptersMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSpeedMenuOpen(false);
+        setTracksMenuOpen(false);
+        setChaptersMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [anyMenuOpen]);
 
   const safeDuration = duration > 0 ? duration : 0;
   const progressPercent = safeDuration > 0 ? Math.min(100, (currentTime / safeDuration) * 100) : 0;
   const loopAPct = loopA !== null && safeDuration > 0 ? (loopA / safeDuration) * 100 : null;
   const loopBPct = loopB !== null && safeDuration > 0 ? (loopB / safeDuration) * 100 : null;
+
+  const hoverChapter =
+    hoverTime !== null && chapters.length > 0 ? findActiveChapter(chapters, hoverTime) : null;
+  const activeChapterId = useMemo(
+    () => (chaptersMenuOpen && chapters.length > 0 ? findActiveChapter(chapters, currentTime)?.id : null),
+    [chaptersMenuOpen, chapters, currentTime]
+  );
 
   const VolumeIcon = muted || volume === 0 ? VolumeX : volume < 0.7 ? Volume1 : Volume2;
 
@@ -139,6 +174,7 @@ export const ControlBar = memo(function ControlBar({
 
   return (
     <footer
+      ref={footerRef}
       className={`relative z-30 shrink-0 border-t border-[var(--border-subtle)] ${
         isFullscreen ? 'bg-[#1f2125]/92 backdrop-blur-md' : 'bg-[#1f2125]'
       } px-2.5 sm:px-4 pb-2 sm:pb-2.5 pt-1.5 sm:pt-2 select-none`}
@@ -208,9 +244,7 @@ export const ControlBar = memo(function ControlBar({
               className="pointer-events-none absolute -top-7 -translate-x-1/2 whitespace-nowrap rounded bg-[#2c3036] px-2 py-0.5 font-mono text-[10px] text-[#f1f2f4] shadow-lg ring-1 ring-white/10 tabular"
             >
               {formatDuration(hoverTime)}
-              {chapters.length > 0 && findActiveChapter(chapters, hoverTime)
-                ? ` · ${findActiveChapter(chapters, hoverTime)?.title}`
-                : ''}
+              {hoverChapter ? ` · ${hoverChapter.title}` : ''}
             </div>
           )}
         </div>
@@ -424,23 +458,49 @@ export const ControlBar = memo(function ControlBar({
               }}
               aria-label="Audio and subtitle tracks"
               aria-expanded={tracksMenuOpen}
-              title="Audio & subtitle streams"
-              className={`btn-press flex h-8 w-8 items-center justify-center rounded-md ${
+              title={
+                audioTracks.length > 1
+                  ? `Audio (${audioTracks.length} tracks) & subtitle streams · Press B to cycle audio`
+                  : 'Audio & subtitle streams'
+              }
+              className={`btn-press relative flex h-8 w-8 items-center justify-center rounded-md ${
                 tracksMenuOpen || audioTracks.length > 1 || subtitleTracks.length > 0
-                  ? 'text-[#d5d9e2] hover:bg-white/[0.08] hover:text-white'
+                  ? 'text-[#f1f2f4] hover:bg-white/[0.08] hover:text-white'
                   : 'text-[#a8adb8] hover:bg-white/[0.08] hover:text-white'
               }`}
             >
               <Layers className="h-4 w-4" />
+              {audioTracks.length > 1 && (
+                <span
+                  aria-hidden="true"
+                  className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
+                />
+              )}
             </button>
 
             {tracksMenuOpen && (
-              <div className="absolute bottom-[calc(100%+6px)] right-0 z-50 w-64 rounded-lg border border-[var(--border-strong)] bg-[#24272c] p-2 shadow-2xl shadow-black/70 text-left">
-                <div className="px-2 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-[#838a98]">
-                  Audio Streams
+              <div className="rjsp-scroll absolute bottom-[calc(100%+6px)] right-0 z-50 max-h-[70vh] w-72 overflow-y-auto rounded-lg border border-[var(--border-strong)] bg-[#24272c] p-2 shadow-2xl shadow-black/70 text-left">
+                <div className="flex items-center justify-between px-2 py-1">
+                  <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#838a98]">
+                    Audio Streams{audioTracks.length > 0 ? ` (${audioTracks.length})` : ''}
+                  </span>
+                  {audioTracks.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onCycleAudioTrack();
+                        setTracksMenuOpen(false);
+                      }}
+                      className="text-[11px] font-medium text-[var(--accent)] hover:underline"
+                    >
+                      Cycle (B)
+                    </button>
+                  )}
                 </div>
                 {audioTracks.length === 0 ? (
-                  <p className="px-2 py-1.5 text-[11.5px] text-[#78808e]">Default audio output</p>
+                  <p className="px-2 py-1.5 text-[11.5px] text-[#78808e]">
+                    Default audio output
+                  </p>
                 ) : (
                   <div className="space-y-0.5">
                     {audioTracks.map((tr) => {
@@ -459,7 +519,7 @@ export const ControlBar = memo(function ControlBar({
                               : 'text-[#d5d9e2] hover:bg-white/[0.06]'
                           }`}
                         >
-                          <span className="truncate">{tr.label}</span>
+                          <span className="truncate text-left">{tr.label}</span>
                           {active && <Check className="h-3.5 w-3.5 shrink-0" />}
                         </button>
                       );
@@ -552,7 +612,7 @@ export const ControlBar = memo(function ControlBar({
                     Chapters ({chapters.length})
                   </div>
                   {chapters.map((ch) => {
-                    const activeCh = findActiveChapter(chapters, currentTime)?.id === ch.id;
+                    const activeCh = activeChapterId === ch.id;
                     return (
                       <button
                         key={ch.id}
