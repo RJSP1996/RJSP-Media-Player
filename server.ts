@@ -25,7 +25,7 @@ function formatMegabytes(bytes: number): string {
 
 function getBuildKitLocation() {
   const manifest = readVersionManifest();
-  const displayVer = manifest.displayVersion || '1.6';
+  const displayVer = manifest.displayVersion || '1.7';
   const filename = `RJSP-Media-Player-Build-Kit-v${displayVer}-win64.zip`;
   const fullPath = path.join(ROOT_DIR, 'build-kit', filename);
   return { manifest, filename, fullPath };
@@ -168,7 +168,19 @@ async function startServer() {
         res.end();
         return;
       }
-      const stream = fs.createReadStream(fullPath, { start, end });
+      const stream = fs.createReadStream(fullPath, { start, end, highWaterMark: 512 * 1024 });
+      const destroyStream = () => {
+        if (!stream.destroyed) stream.destroy();
+      };
+      stream.on('error', (err) => {
+        if (!res.headersSent) {
+          res.status(500).json({ error: err.message });
+        } else if (!res.writableEnded) {
+          res.destroy(err);
+        }
+      });
+      req.on('close', destroyStream);
+      res.on('close', destroyStream);
       stream.pipe(res);
       return;
     }
@@ -179,7 +191,10 @@ async function startServer() {
       return;
     }
 
-    const stream = fs.createReadStream(fullPath);
+    const stream = fs.createReadStream(fullPath, { highWaterMark: 512 * 1024 });
+    const destroyStream = () => {
+      if (!stream.destroyed) stream.destroy();
+    };
     stream.on('error', (err) => {
       if (!res.headersSent) {
         res.status(500).json({ error: err.message });
@@ -187,6 +202,8 @@ async function startServer() {
         res.destroy(err);
       }
     });
+    req.on('close', destroyStream);
+    res.on('close', destroyStream);
     stream.pipe(res);
   });
 

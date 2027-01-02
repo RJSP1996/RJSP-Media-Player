@@ -2,10 +2,10 @@ appId: com.rjsp.mediaplayer
 productName: RJSP Media Player
 copyright: "Copyright © 2026 (RJSP) Rodney Jan S. Parian"
 electronVersion: 35.1.5
-buildVersion: "1.6.0"
+buildVersion: "1.7.0"
 
 directories:
-  output: release/v1.6
+  output: release/v1.7
   buildResources: build
 
 files:
@@ -28,7 +28,7 @@ win:
       arch:
         - x64
   icon: build/icons/icon.ico
-  artifactName: "RJSP-Media-Player-Setup-v1.6-${arch}.${ext}"
+  artifactName: "RJSP-Media-Player-Setup-v1.7-${arch}.${ext}"
   publisherName: "(RJSP) Rodney Jan S. Parian"
   requestedExecutionLevel: requireAdministrator
 

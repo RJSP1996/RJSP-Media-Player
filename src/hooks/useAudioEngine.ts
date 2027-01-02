@@ -135,6 +135,7 @@ export function useAudioEngine({
     if (ctx && preamp && panner && boostGain) {
       const now = ctx.currentTime;
       const eqActive = isEqProcessingActive(curEq);
+      const prevMode = routingModeRef.current;
 
       if (attachedElRef.current === el && sourceRef.current) {
         updateGraphRouting(eqActive ? 'full' : 'bypass');
@@ -147,7 +148,7 @@ export function useAudioEngine({
           f.gain.setTargetAtTime(curEq.bands[idx] ?? 0, now, 0.015);
         });
         panner.pan.setTargetAtTime(curEq.stereoPan, now, 0.015);
-      } else {
+      } else if (prevMode === 'full') {
         preamp.gain.setTargetAtTime(1, now, 0.015);
         filters.forEach((f) => {
           f.gain.setTargetAtTime(0, now, 0.015);

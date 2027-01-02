@@ -60,9 +60,8 @@ const distAssetCache = new Map();
 const ffmpegEngine = new FfmpegEngine();
 let pendingStartupFiles = process.argv.slice(1).filter((a) => !a.startsWith('-') && fs.existsSync(a));
 
-// Enable hardware rasterization & zero-copy video compositing for smooth low-CPU playback
+// Enable hardware rasterization for smooth low-CPU playback without zero-copy frame pool stalls
 app.commandLine.appendSwitch('enable-gpu-rasterization');
-app.commandLine.appendSwitch('enable-zero-copy');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 function clampToWorkArea(bounds, workArea, minWidth = 200, minHeight = 140) {
@@ -275,10 +274,17 @@ app.whenReady().then(() => {
     }
 
     const cached = distAssetCache.get(resolved);
+    const isHashedAsset = pathname.startsWith('/assets/');
+
     if (cached) {
       return new Response(cached.data, {
         status: 200,
-        headers: { 'Content-Type': cached.contentType },
+        headers: isHashedAsset
+          ? {
+              'Content-Type': cached.contentType,
+              'Cache-Control': 'public, max-age=31536000, immutable',
+            }
+          : { 'Content-Type': cached.contentType },
       });
     }
 
@@ -298,7 +304,9 @@ app.whenReady().then(() => {
     }
     return new Response(data, {
       status: 200,
-      headers: { 'Content-Type': contentType },
+      headers: isHashedAsset
+        ? { 'Content-Type': contentType, 'Cache-Control': 'public, max-age=31536000, immutable' }
+        : { 'Content-Type': contentType },
     });
   });
 

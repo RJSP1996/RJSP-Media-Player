@@ -174,6 +174,17 @@ export default function App() {
   const fsLastMouseRef = useRef<{ x: number; y: number }>({ x: -1, y: -1 });
   const wheelAccumRef = useRef<number>(0);
   const wheelResetTimerRef = useRef<number>(0);
+  const seekTargetRef = useRef<number | null>(null);
+  const pendingDirectSeekRef = useRef<number | null>(null);
+  const seekCoalesceTimerRef = useRef<number>(0);
+  const remuxSeekTimerRef = useRef<number>(0);
+  const lastDirectSeekCommitAtRef = useRef<number>(0);
+  const lastStallRecoveryAtRef = useRef<number>(0);
+  const lastQualityCheckRef = useRef<{ time: number; frames: number; stagnantCount: number }>({
+    time: 0,
+    frames: 0,
+    stagnantCount: 0,
+  });
 
   // Persisted settings & bookmarks
   const [settings, setSettings] = useState<AppSettings>(() => {
@@ -339,12 +350,18 @@ export default function App() {
 
   useEffect(() => {
     if (!settings.rememberPosition) return;
-    savePersistedQueueState(queue, activeId);
+    const timer = window.setTimeout(() => {
+      savePersistedQueueState(queue, activeId);
+    }, 300);
+    return () => window.clearTimeout(timer);
   }, [queue, activeId, settings.rememberPosition]);
 
   useEffect(() => {
     if (!settings.rememberPosition) return;
-    saveResumeMap(resumeMap);
+    const timer = window.setTimeout(() => {
+      saveResumeMap(resumeMap);
+    }, 350);
+    return () => window.clearTimeout(timer);
   }, [resumeMap, settings.rememberPosition]);
 
   useEffect(() => {
@@ -501,8 +518,12 @@ export default function App() {
       if (allowWebAudio && needsWebAudioDspRef.current) {
         ensureContext();
       }
-      video.preservesPitch = true;
-      video.playbackRate = playbackRateRef.current;
+      if (!video.preservesPitch) {
+        video.preservesPitch = true;
+      }
+      if (video.playbackRate !== playbackRateRef.current) {
+        video.playbackRate = playbackRateRef.current;
+      }
       const p = video.play();
       if (p && typeof p.catch === 'function') {
         p.catch((err: unknown) => {
@@ -531,6 +552,15 @@ export default function App() {
       hlsRef.current.destroy();
       hlsRef.current = null;
     }
+
+    window.clearTimeout(seekCoalesceTimerRef.current);
+    seekCoalesceTimerRef.current = 0;
+    window.clearTimeout(remuxSeekTimerRef.current);
+    remuxSeekTimerRef.current = 0;
+    seekTargetRef.current = null;
+    pendingDirectSeekRef.current = null;
+    lastDirectSeekCommitAtRef.current = 0;
+    lastQualityCheckRef.current = { time: 0, frames: 0, stagnantCount: 0 };
 
     const loadSeq = ++loadSeqRef.current;
     remuxSeqRef.current += 1;
@@ -597,12 +627,17 @@ export default function App() {
             enableWorker: true,
             lowLatencyMode: false,
             capLevelToPlayerSize: true,
-            backBufferLength: 30,
+            startFragPrefetch: true,
+            backBufferLength: 20,
             maxBufferLength: 30,
             maxMaxBufferLength: 60,
             maxBufferSize: 60 * 1000 * 1000,
+            maxBufferHole: 0.5,
+            maxFragLookUpTolerance: 0.25,
+            nudgeOffset: 0.1,
+            nudgeMaxRetry: 5,
           });
-          let mediaErrorRecovered = false;
+          let lastMediaRecoveryAt = 0;
           hlsRef.current = hls;
           hls.loadSource(sourceUrl);
           hls.attachMedia(video);
@@ -662,18 +697,31 @@ export default function App() {
           });
 
           hls.on(HlsLib.Events.ERROR, (_event, data) => {
-            if (data.fatal && loadSeq === loadSeqRef.current) {
-              if (data.type === HlsLib.ErrorTypes.MEDIA_ERROR && !mediaErrorRecovered) {
-                mediaErrorRecovered = true;
+            if (loadSeq !== loadSeqRef.current) return;
+            if (!data.fatal) {
+              if (
+                data.details === HlsLib.ErrorDetails.BUFFER_STALLED_ERROR ||
+                data.details === HlsLib.ErrorDetails.BUFFER_SEEK_OVER_HOLE
+              ) {
+                if (video.paused && isPlayingRef.current && video.readyState >= 2) {
+                  playVideoSafely(video, shouldUseCors);
+                }
+              }
+              return;
+            }
+            if (data.type === HlsLib.ErrorTypes.MEDIA_ERROR) {
+              const now = Date.now();
+              if (now - lastMediaRecoveryAt > 2000) {
+                lastMediaRecoveryAt = now;
                 hls.recoverMediaError();
                 return;
               }
-              setIsBuffering(false);
-              setIsPlaying(false);
-              setMediaError(
-                'Stream failed to load. Check the URL, internet connection, or CORS permissions on the remote server.'
-              );
             }
+            setIsBuffering(false);
+            setIsPlaying(false);
+            setMediaError(
+              'Stream failed to load. Check the URL, internet connection, or CORS permissions on the remote server.'
+            );
           });
           return;
         }
@@ -814,8 +862,12 @@ export default function App() {
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !activeItem) return;
-    video.preservesPitch = true;
-    video.playbackRate = playbackRate;
+    if (!video.preservesPitch) {
+      video.preservesPitch = true;
+    }
+    if (video.playbackRate !== playbackRate) {
+      video.playbackRate = playbackRate;
+    }
     if (isPlaying) {
       const hasSource = Boolean(
         video.getAttribute('src') || video.currentSrc || hlsRef.current
@@ -846,7 +898,12 @@ export default function App() {
   const handlePrevious = useCallback(() => {
     if (queue.length === 0) return;
     if (currentTimeRef.current > 4) {
+      window.clearTimeout(seekCoalesceTimerRef.current);
+      seekCoalesceTimerRef.current = 0;
+      seekTargetRef.current = null;
+      pendingDirectSeekRef.current = null;
       lastUiTimeRef.current = -1;
+      currentTimeRef.current = 0;
       setCurrentTime(0);
       if (videoRef.current) {
         videoRef.current.currentTime = 0;
@@ -861,44 +918,85 @@ export default function App() {
     setIsPlaying(true);
   }, [queue, activeId]);
 
+  const loopARef = useRef(loopA);
+  loopARef.current = loopA;
+  const loopBRef = useRef(loopB);
+  loopBRef.current = loopB;
+  const rememberPositionRef = useRef(settings.rememberPosition);
+  rememberPositionRef.current = settings.rememberPosition;
+  const handleNextRef = useRef(handleNext);
+  handleNextRef.current = handleNext;
+
+  const commitDirectSeek = useCallback((video: HTMLVideoElement, targetSeconds: number) => {
+    pendingDirectSeekRef.current = null;
+    lastDirectSeekCommitAtRef.current = performance.now();
+    if (Math.abs(video.currentTime - targetSeconds) > 0.05) {
+      video.currentTime = targetSeconds;
+    }
+  }, []);
+
   // Wire native <video> element events + per-file resume timestamp saving/restoring
   useEffect(() => {
     const video = videoRef.current;
-    if (!video) return;
+    const activeIdSnapshot = activeItemRef.current?.id;
+    if (!video || !activeIdSnapshot) return;
 
     const onTimeUpdate = () => {
-      if (!activeItem) return;
+      const item = activeItemRef.current;
+      if (!item) return;
+
+      // Avoid snapping UI playhead backwards while a user scrub/seek is still settling
+      if (
+        video.seeking ||
+        pendingDirectSeekRef.current !== null ||
+        remuxSeekTimerRef.current !== 0
+      ) {
+        return;
+      }
+
       const t = usingRemuxRef.current ? remuxOffsetRef.current + video.currentTime : video.currentTime;
       const totalDur =
         Number.isFinite(video.duration) && video.duration > 0 ? video.duration : durationRef.current;
 
-      if (shouldLoopAB(t, loopA, loopB) && loopA !== null) {
+      const curLoopA = loopARef.current;
+      const curLoopB = loopBRef.current;
+      if (shouldLoopAB(t, curLoopA, curLoopB) && curLoopA !== null) {
         if (!usingRemuxRef.current) {
-          video.currentTime = loopA;
+          commitDirectSeek(video, curLoopA);
         }
-        lastUiTimeRef.current = loopA;
-        setCurrentTime(loopA);
+        lastUiTimeRef.current = curLoopA;
+        currentTimeRef.current = curLoopA;
+        setCurrentTime(curLoopA);
         return;
       }
 
-      const quantized = Math.round(t * 10) / 10;
-      if (Math.abs(quantized - lastUiTimeRef.current) >= 0.09) {
+      if (!video.paused && video.readyState >= 3) {
+        setIsBuffering(false);
+      }
+
+      // 5Hz UI quantization reduces React render churn by 50% while keeping scrubber & cues responsive
+      const quantized = Math.round(t * 5) / 5;
+      if (Math.abs(quantized - lastUiTimeRef.current) >= 0.19) {
         lastUiTimeRef.current = quantized;
+        currentTimeRef.current = quantized;
         setCurrentTime(quantized);
       }
 
       const now = Date.now();
-      if (settings.rememberPosition && now - lastResumeWriteRef.current >= 5000) {
+      if (rememberPositionRef.current && now - lastResumeWriteRef.current >= 5000) {
         lastResumeWriteRef.current = now;
-        recordResumePosition(activeItem, t, totalDur);
+        recordResumePosition(item, t, totalDur);
       }
     };
 
     const onLoadedMeta = () => {
-      if (!activeItem) return;
+      const item = activeItemRef.current;
+      if (!item) return;
       setIsBuffering(false);
-      video.preservesPitch = true;
-      video.playbackRate = playbackRateRef.current;
+      if (!video.preservesPitch) video.preservesPitch = true;
+      if (video.playbackRate !== playbackRateRef.current) {
+        video.playbackRate = playbackRateRef.current;
+      }
 
       // Detect native HTML5 multi-audio tracks (e.g., Safari/Edge/Chromium experimental)
       if (!hlsRef.current && audioTracksSourceRef.current !== 'ffmpeg') {
@@ -920,33 +1018,34 @@ export default function App() {
       if (videoDur > 0 || video.videoWidth > 0) {
         setQueue((prev) => {
           let changed = false;
-          const next = prev.map((item) => {
-            if (item.id !== activeItem.id) return item;
+          const next = prev.map((entry) => {
+            if (entry.id !== item.id) return entry;
             const nextDur =
-              item.duration === 0 && effectiveDur > 0 ? effectiveDur : item.duration;
+              entry.duration === 0 && effectiveDur > 0 ? effectiveDur : entry.duration;
             const nextRes =
-              !item.resolution && video.videoWidth > 0
+              !entry.resolution && video.videoWidth > 0
                 ? `${video.videoWidth}×${video.videoHeight}`
-                : item.resolution;
-            if (nextDur === item.duration && nextRes === item.resolution) return item;
+                : entry.resolution;
+            if (nextDur === entry.duration && nextRes === entry.resolution) return entry;
             changed = true;
-            return { ...item, duration: nextDur, resolution: nextRes };
+            return { ...entry, duration: nextDur, resolution: nextRes };
           });
           return changed ? next : prev;
         });
       }
 
       if (
-        settings.rememberPosition &&
+        rememberPositionRef.current &&
         !usingRemuxRef.current &&
-        resumedItemIdRef.current !== activeItem.id &&
+        resumedItemIdRef.current !== item.id &&
         effectiveDur > 8
       ) {
-        resumedItemIdRef.current = activeItem.id;
-        const resumeSec = getResumeTimeForItem(resumeMapRef.current, activeItem);
+        resumedItemIdRef.current = item.id;
+        const resumeSec = getResumeTimeForItem(resumeMapRef.current, item);
         if (resumeSec > 0 && resumeSec < effectiveDur - 3) {
-          video.currentTime = resumeSec;
+          commitDirectSeek(video, resumeSec);
           lastUiTimeRef.current = resumeSec;
+          currentTimeRef.current = resumeSec;
           setCurrentTime(resumeSec);
           triggerOsd('info', 'Resumed', formatDuration(resumeSec));
         }
@@ -958,38 +1057,74 @@ export default function App() {
     };
 
     const onPause = () => {
-      if (!activeItem) return;
+      const item = activeItemRef.current;
+      if (!item) return;
       const t = usingRemuxRef.current ? remuxOffsetRef.current + video.currentTime : video.currentTime;
       const totalDur =
         Number.isFinite(video.duration) && video.duration > 0 ? video.duration : durationRef.current;
-      recordResumePosition(activeItem, t, totalDur);
+      recordResumePosition(item, t, totalDur);
+    };
+
+    const onSeeking = () => {
+      if (!activeItemRef.current) return;
+      if (video.readyState < 3) {
+        setIsBuffering(true);
+      }
+    };
+
+    const onSeeked = () => {
+      if (!activeItemRef.current) return;
+      const queuedTarget = pendingDirectSeekRef.current;
+      if (queuedTarget !== null) {
+        window.clearTimeout(seekCoalesceTimerRef.current);
+        seekCoalesceTimerRef.current = 0;
+        commitDirectSeek(video, queuedTarget);
+        return;
+      }
+
+      seekTargetRef.current = null;
+      if (video.readyState >= 2 || video.paused) {
+        setIsBuffering(false);
+      }
+      if (isPlayingRef.current && video.paused) {
+        playVideoSafely(video, shouldUseCors);
+      }
     };
 
     const onCanPlay = () => {
-      if (!activeItem) return;
+      if (!activeItemRef.current) return;
       setIsBuffering(false);
-      video.preservesPitch = true;
-      video.playbackRate = playbackRateRef.current;
+      if (!video.preservesPitch) video.preservesPitch = true;
+      if (video.playbackRate !== playbackRateRef.current) {
+        video.playbackRate = playbackRateRef.current;
+      }
       if (isPlayingRef.current && video.paused) {
         playVideoSafely(video, shouldUseCors);
       }
     };
     const onWaiting = () => setIsBuffering(true);
+    const onStalled = () => {
+      if (!activeItemRef.current) return;
+      if (video.readyState < 3) {
+        setIsBuffering(true);
+      }
+    };
     const onPlaying = () => {
       setIsBuffering(false);
       setMediaError(null);
       if (shouldUseCors && needsWebAudioDspRef.current) ensureContext();
     };
     const onEnded = () => {
-      if (activeItem && settings.rememberPosition) {
+      const item = activeItemRef.current;
+      if (item && rememberPositionRef.current) {
         const totalDur =
           Number.isFinite(video.duration) && video.duration > 0 ? video.duration : durationRef.current;
-        recordResumePosition(activeItem, totalDur, totalDur);
+        recordResumePosition(item, totalDur, totalDur);
       }
-      handleNext();
+      handleNextRef.current();
     };
     const onError = () => {
-      if (!activeItem) return;
+      if (!activeItemRef.current) return;
       if (!video.currentSrc && !video.getAttribute('src')) return;
       setIsBuffering(false);
       setIsPlaying(false);
@@ -1000,9 +1135,12 @@ export default function App() {
 
     video.addEventListener('timeupdate', onTimeUpdate);
     video.addEventListener('loadedmetadata', onLoadedMeta);
+    video.addEventListener('seeking', onSeeking);
+    video.addEventListener('seeked', onSeeked);
     video.addEventListener('canplay', onCanPlay);
     video.addEventListener('pause', onPause);
     video.addEventListener('waiting', onWaiting);
+    video.addEventListener('stalled', onStalled);
     video.addEventListener('playing', onPlaying);
     video.addEventListener('ended', onEnded);
     video.addEventListener('error', onError);
@@ -1024,9 +1162,12 @@ export default function App() {
     return () => {
       video.removeEventListener('timeupdate', onTimeUpdate);
       video.removeEventListener('loadedmetadata', onLoadedMeta);
+      video.removeEventListener('seeking', onSeeking);
+      video.removeEventListener('seeked', onSeeked);
       video.removeEventListener('canplay', onCanPlay);
       video.removeEventListener('pause', onPause);
       video.removeEventListener('waiting', onWaiting);
+      video.removeEventListener('stalled', onStalled);
       video.removeEventListener('playing', onPlaying);
       video.removeEventListener('ended', onEnded);
       video.removeEventListener('error', onError);
@@ -1035,17 +1176,88 @@ export default function App() {
       nativeAudioList?.removeEventListener?.('change', syncNativeTracks);
     };
   }, [
-    activeItem,
-    loopA,
-    loopB,
-    settings.rememberPosition,
+    activeItem?.id,
     shouldUseCors,
     ensureContext,
     playVideoSafely,
-    handleNext,
+    commitDirectSeek,
     recordResumePosition,
     triggerOsd,
   ]);
+
+  // Frozen-video-frame watchdog: detects if audio/playhead advances while video decoder stops presenting frames after rapid seeks
+  useEffect(() => {
+    if (!isPlaying || activeItem?.kind !== 'video') {
+      lastQualityCheckRef.current = { time: 0, frames: 0, stagnantCount: 0 };
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      const video = videoRef.current;
+      const item = activeItemRef.current;
+      if (!video || !item || item.kind !== 'video') return;
+      if (
+        video.paused ||
+        video.seeking ||
+        video.readyState < 2 ||
+        pendingDirectSeekRef.current !== null ||
+        remuxSeekTimerRef.current !== 0
+      ) {
+        lastQualityCheckRef.current.stagnantCount = 0;
+        return;
+      }
+
+      const quality =
+        typeof video.getVideoPlaybackQuality === 'function'
+          ? video.getVideoPlaybackQuality()
+          : null;
+      const totalFrames = quality?.totalVideoFrames ?? 0;
+      const curT = video.currentTime;
+      const prev = lastQualityCheckRef.current;
+
+      if (prev.time > 0 && curT - prev.time >= 0.6 && totalFrames > 0 && totalFrames === prev.frames) {
+        const nextStagnant = prev.stagnantCount + 1;
+        lastQualityCheckRef.current = { time: curT, frames: totalFrames, stagnantCount: nextStagnant };
+
+        if (nextStagnant >= 2 && Date.now() - lastStallRecoveryAtRef.current > 4000) {
+          lastStallRecoveryAtRef.current = Date.now();
+          lastQualityCheckRef.current.stagnantCount = 0;
+
+          if (hlsRef.current) {
+            hlsRef.current.recoverMediaError();
+          } else if (usingRemuxRef.current && window.electronAPI) {
+            const resumeAt = remuxOffsetRef.current + curT;
+            const loadSeq = loadSeqRef.current;
+            const remuxSeq = ++remuxSeqRef.current;
+            remuxOffsetRef.current = resumeAt;
+            void window.electronAPI
+              .getRemuxStreamUrl({
+                source: item.nativePath || item.url,
+                startSeconds: resumeAt,
+                audioStreamIndex: remuxAudioIndexRef.current,
+                kind: item.kind,
+              })
+              .then((remuxUrl) => {
+                if (loadSeq !== loadSeqRef.current || remuxSeq !== remuxSeqRef.current) return;
+                if (!remuxUrl || !videoRef.current) return;
+                videoRef.current.src = remuxUrl;
+                videoRef.current.load();
+                if (isPlayingRef.current) {
+                  playVideoSafely(videoRef.current, shouldUseCors);
+                }
+              });
+          } else {
+            // Re-nudge Chromium's video decoder onto a fresh frame without losing playhead
+            video.currentTime = Math.max(0, curT + 0.04);
+          }
+        }
+      } else {
+        lastQualityCheckRef.current = { time: curT, frames: totalFrames, stagnantCount: 0 };
+      }
+    }, 1200);
+
+    return () => window.clearInterval(timer);
+  }, [isPlaying, activeItem?.kind, shouldUseCors, playVideoSafely]);
 
   // Persist latest timestamp cleanly when closing window or navigating away
   useEffect(() => {
@@ -1156,8 +1368,15 @@ export default function App() {
     if (item) {
       recordResumePosition(item, currentTimeRef.current, durationRef.current);
     }
+    window.clearTimeout(seekCoalesceTimerRef.current);
+    seekCoalesceTimerRef.current = 0;
+    window.clearTimeout(remuxSeekTimerRef.current);
+    remuxSeekTimerRef.current = 0;
+    seekTargetRef.current = null;
+    pendingDirectSeekRef.current = null;
     setIsPlaying(false);
     lastUiTimeRef.current = -1;
+    currentTimeRef.current = 0;
     setCurrentTime(0);
     remuxOffsetRef.current = 0;
     if (videoRef.current) {
@@ -1174,8 +1393,11 @@ export default function App() {
       const dur = durationRef.current;
       const item = activeItemRef.current;
       const clamped = Math.max(0, Math.min(dur || 0, timeSeconds));
+      seekTargetRef.current = clamped;
       lastUiTimeRef.current = clamped;
+      currentTimeRef.current = clamped;
       setCurrentTime(clamped);
+
       const chapter = findActiveChapter(chapters, clamped);
       triggerOsd(
         'seek',
@@ -1190,31 +1412,62 @@ export default function App() {
         const remuxSeq = ++remuxSeqRef.current;
         remuxOffsetRef.current = clamped;
         setIsBuffering(true);
-        void window.electronAPI
-          .getRemuxStreamUrl({
-            source: probeTarget,
-            startSeconds: clamped,
-            audioStreamIndex: remuxAudioIndexRef.current,
-            kind: item.kind,
-          })
-          .then((remuxUrl) => {
-            if (loadSeq !== loadSeqRef.current || remuxSeq !== remuxSeqRef.current) return;
-            const video = videoRef.current;
-            if (!remuxUrl || !video) return;
-            video.src = remuxUrl;
-            video.load();
-            if (isPlayingRef.current) {
-              playVideoSafely(video, shouldUseCors);
-            }
-          });
+        window.clearTimeout(remuxSeekTimerRef.current);
+        remuxSeekTimerRef.current = window.setTimeout(() => {
+          remuxSeekTimerRef.current = 0;
+          void window.electronAPI
+            ?.getRemuxStreamUrl({
+              source: probeTarget,
+              startSeconds: clamped,
+              audioStreamIndex: remuxAudioIndexRef.current,
+              kind: item.kind,
+            })
+            .then((remuxUrl) => {
+              if (loadSeq !== loadSeqRef.current || remuxSeq !== remuxSeqRef.current) return;
+              const video = videoRef.current;
+              if (!remuxUrl || !video) return;
+              seekTargetRef.current = null;
+              video.src = remuxUrl;
+              video.load();
+              if (isPlayingRef.current) {
+                playVideoSafely(video, shouldUseCors);
+              }
+            });
+        }, 160);
         return;
       }
 
-      if (videoRef.current) {
-        videoRef.current.currentTime = clamped;
+      const video = videoRef.current;
+      if (!video) return;
+
+      const now = performance.now();
+      const canSeekImmediately =
+        !video.seeking &&
+        seekCoalesceTimerRef.current === 0 &&
+        now - lastDirectSeekCommitAtRef.current >= 90;
+
+      if (canSeekImmediately) {
+        commitDirectSeek(video, clamped);
+        return;
       }
+
+      // Coalesce rapid slider drags / repeated ArrowRight taps so decoder never gets overlapping seeks
+      pendingDirectSeekRef.current = clamped;
+      window.clearTimeout(seekCoalesceTimerRef.current);
+      const flushCoalescedSeek = () => {
+        seekCoalesceTimerRef.current = 0;
+        const target = pendingDirectSeekRef.current;
+        if (target === null) return;
+        if (!video.seeking || video.readyState === 0) {
+          commitDirectSeek(video, target);
+        } else {
+          // Safety re-arm in case browser swallows a seeked event during rapid scrubbing
+          seekCoalesceTimerRef.current = window.setTimeout(flushCoalescedSeek, 180);
+        }
+      };
+      seekCoalesceTimerRef.current = window.setTimeout(flushCoalescedSeek, 90);
     },
-    [chapters, shouldUseCors, playVideoSafely, triggerOsd]
+    [chapters, shouldUseCors, playVideoSafely, commitDirectSeek, triggerOsd]
   );
 
   const handleSetSpeed = useCallback(
@@ -2055,14 +2308,18 @@ export default function App() {
         case 'T':
           handleToggleAlwaysOnTop();
           break;
-        case 'ArrowRight':
+        case 'ArrowRight': {
           e.preventDefault();
-          handleSeek(currentTimeRef.current + seekStepRef.current);
+          const baseTime = seekTargetRef.current ?? currentTimeRef.current;
+          handleSeek(baseTime + seekStepRef.current);
           break;
-        case 'ArrowLeft':
+        }
+        case 'ArrowLeft': {
           e.preventDefault();
-          handleSeek(currentTimeRef.current - seekStepRef.current);
+          const baseTime = seekTargetRef.current ?? currentTimeRef.current;
+          handleSeek(baseTime - seekStepRef.current);
           break;
+        }
         case 'ArrowUp':
           e.preventDefault();
           setVolume((v) => {

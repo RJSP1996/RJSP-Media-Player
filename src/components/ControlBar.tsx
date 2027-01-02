@@ -167,6 +167,21 @@ export const ControlBar = memo(function ControlBar({
     [chaptersMenuOpen, chapters, currentTime]
   );
 
+  const chapterTicks = useMemo(() => {
+    if (safeDuration <= 0 || isLive || chapters.length === 0) return null;
+    return chapters.map((ch) => {
+      const pct = (ch.startTime / safeDuration) * 100;
+      if (pct <= 0.5 || pct >= 99.5) return null;
+      return (
+        <div
+          key={ch.id}
+          style={{ left: `${pct}%` }}
+          className="absolute inset-y-0 w-[2px] -translate-x-1/2 bg-[#121315]/85"
+        />
+      );
+    });
+  }, [chapters, safeDuration, isLive]);
+
   const VolumeIcon = muted || volume === 0 ? VolumeX : volume < 0.7 ? Volume1 : Volume2;
 
   const abLabel =
@@ -211,19 +226,7 @@ export const ControlBar = memo(function ControlBar({
               className="absolute inset-y-0 left-0 rounded-full bg-[var(--accent)]"
             />
             {/* Chapter Marker Ticks */}
-            {safeDuration > 0 &&
-              !isLive &&
-              chapters.map((ch) => {
-                const pct = (ch.startTime / safeDuration) * 100;
-                if (pct <= 0.5 || pct >= 99.5) return null;
-                return (
-                  <div
-                    key={ch.id}
-                    style={{ left: `${pct}%` }}
-                    className="absolute inset-y-0 w-[2px] -translate-x-1/2 bg-[#121315]/85"
-                  />
-                );
-              })}
+            {chapterTicks}
           </div>
 
           <input

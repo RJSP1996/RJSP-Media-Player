@@ -87,6 +87,7 @@ class FfmpegEngine {
     this.port = 0;
     this.server = null;
     this.activeProcesses = new Set();
+    this.activeRemuxEntry = null;
     this.probeCache = new Map();
   }
 
@@ -120,6 +121,7 @@ class FfmpegEngine {
       }
     }
     this.activeProcesses.clear();
+    this.activeRemuxEntry = null;
     if (this.server) {
       try {
         this.server.close();
@@ -411,10 +413,15 @@ class FfmpegEngine {
         res.end();
         return;
       }
-      const stream = fs.createReadStream(filePath, { start, end, highWaterMark: 128 * 1024 });
+      const stream = fs.createReadStream(filePath, { start, end, highWaterMark: 512 * 1024 });
+      const destroyStream = () => {
+        if (!stream.destroyed) stream.destroy();
+      };
       stream.on('error', () => {
         if (!res.writableEnded) res.end();
       });
+      req.on('close', destroyStream);
+      res.on('close', destroyStream);
       stream.pipe(res);
       return;
     }
@@ -430,10 +437,15 @@ class FfmpegEngine {
       res.end();
       return;
     }
-    const stream = fs.createReadStream(filePath, { highWaterMark: 128 * 1024 });
+    const stream = fs.createReadStream(filePath, { highWaterMark: 512 * 1024 });
+    const destroyStream = () => {
+      if (!stream.destroyed) stream.destroy();
+    };
     stream.on('error', () => {
       if (!res.writableEnded) res.end();
     });
+    req.on('close', destroyStream);
+    res.on('close', destroyStream);
     stream.pipe(res);
   }
 
@@ -483,11 +495,21 @@ class FfmpegEngine {
         NATIVE_HTML5_VIDEO_CODECS.has(probe.videoCodec) &&
         !probe.isHighBitDepth;
 
+      const ext = path.extname(source).replace('.', '').toLowerCase();
+      const needsGenPts = /^(avi|flv|mpg|mpeg|vob|ts|mts|m2ts|wmv)$/i.test(ext);
+
       const args = ['-hide_banner', '-loglevel', 'error'];
       if (isRtsp) {
-        args.push('-fflags', 'nobuffer', '-rtsp_transport', 'tcp');
+        args.push('-fflags', 'nobuffer+discardcorrupt', '-rtsp_transport', 'tcp');
       } else {
-        args.push('-fflags', '+genpts');
+        args.push(
+          '-probesize',
+          '512k',
+          '-analyzeduration',
+          '500000',
+          '-fflags',
+          needsGenPts ? '+genpts+discardcorrupt' : '+discardcorrupt'
+        );
       }
       if (startSec > 0 && !isRtsp) {
         // Prevent audio-ahead-of-video desync when stream-copying video on seek
@@ -518,6 +540,10 @@ class FfmpegEngine {
           '0',
           '-muxpreload',
           '0',
+          '-frag_duration',
+          '500000',
+          '-flush_packets',
+          '1',
           '-movflags',
           'frag_keyframe+empty_moov+default_base_moof',
           '-f',
@@ -594,6 +620,10 @@ class FfmpegEngine {
           '0',
           '-muxpreload',
           '0',
+          '-frag_duration',
+          '500000',
+          '-flush_packets',
+          '1',
           '-movflags',
           'frag_keyframe+empty_moov+default_base_moof',
           '-f',
@@ -613,16 +643,42 @@ class FfmpegEngine {
         return;
       }
 
+      // Immediately abort any prior remux process so rapid forward seeks never pile up FFmpeg workers
+      if (this.activeRemuxEntry) {
+        const prev = this.activeRemuxEntry;
+        this.activeRemuxEntry = null;
+        this.activeProcesses.delete(prev.proc);
+        if (!prev.proc.killed) {
+          try {
+            prev.proc.kill('SIGKILL');
+          } catch {
+            // Ignore
+          }
+        }
+        if (!prev.res.writableEnded) {
+          try {
+            prev.res.end();
+          } catch {
+            // Ignore
+          }
+        }
+      }
+
       // Ignore stdin and stderr so an unread stderr buffer can never stall FFmpeg mid-playback
       const proc = spawn(this.ffmpegPath, args, {
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'ignore'],
       });
+      const entry = { proc, res };
+      this.activeRemuxEntry = entry;
       this.activeProcesses.add(proc);
 
       proc.stdout.pipe(res);
 
       const cleanup = () => {
+        if (this.activeRemuxEntry === entry) {
+          this.activeRemuxEntry = null;
+        }
         this.activeProcesses.delete(proc);
         if (!proc.killed) {
           try {
@@ -638,6 +694,9 @@ class FfmpegEngine {
       req.on('close', cleanup);
       res.on('close', cleanup);
       proc.on('exit', () => {
+        if (this.activeRemuxEntry === entry) {
+          this.activeRemuxEntry = null;
+        }
         this.activeProcesses.delete(proc);
         if (!res.writableEnded) res.end();
       });

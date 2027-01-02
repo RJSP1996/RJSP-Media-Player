@@ -138,7 +138,14 @@ export const SidePanel = memo(function SidePanel({
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
 
+  const [showAllCues, setShowAllCues] = useState(false);
+
+  const isQueueTab = open && activeTab === 'queue';
+  const isSubtitlesTab = open && activeTab === 'subtitles';
+  const isCloudTab = open && activeTab === 'cloud';
+
   const filteredQueue = useMemo(() => {
+    if (!isQueueTab) return [];
     const q = queueQuery.trim().toLowerCase();
     if (!q) return queue;
     return queue.filter(
@@ -147,30 +154,46 @@ export const SidePanel = memo(function SidePanel({
         item.formatLabel.toLowerCase().includes(q) ||
         (item.artist ?? '').toLowerCase().includes(q)
     );
-  }, [queue, queueQuery]);
+  }, [isQueueTab, queue, queueQuery]);
 
   const queueIndexMap = useMemo(() => {
     const map = new Map<string, number>();
+    if (!isQueueTab) return map;
     queue.forEach((item, idx) => map.set(item.id, idx));
     return map;
-  }, [queue]);
+  }, [isQueueTab, queue]);
 
   const filteredCues = useMemo(() => {
+    if (!isSubtitlesTab) return [];
     const q = cueQuery.trim().toLowerCase();
     if (!q) return subtitles;
     return subtitles.filter((cue) => cue.text.toLowerCase().includes(q));
-  }, [subtitles, cueQuery]);
+  }, [isSubtitlesTab, subtitles, cueQuery]);
 
-  const shiftedFilteredCues = useMemo(
-    () =>
-      filteredCues.map((cue) => ({
-        cue,
-        shifted: shiftSubtitleCue(cue, subtitleOffsetMs),
-      })),
-    [filteredCues, subtitleOffsetMs]
-  );
+  const visibleCueSlice = useMemo(() => {
+    if (!isSubtitlesTab) return [];
+    const MAX_WINDOW = 160;
+    if (showAllCues || filteredCues.length <= MAX_WINDOW) {
+      return filteredCues;
+    }
+    const activeIdx = activeCueId
+      ? filteredCues.findIndex((c) => c.id === activeCueId)
+      : -1;
+    const center = activeIdx >= 0 ? activeIdx : 0;
+    const start = Math.max(0, Math.min(filteredCues.length - MAX_WINDOW, center - 40));
+    return filteredCues.slice(start, start + MAX_WINDOW);
+  }, [isSubtitlesTab, filteredCues, activeCueId, showAllCues]);
+
+  const shiftedFilteredCues = useMemo(() => {
+    if (!isSubtitlesTab) return [];
+    return visibleCueSlice.map((cue) => ({
+      cue,
+      shifted: shiftSubtitleCue(cue, subtitleOffsetMs),
+    }));
+  }, [isSubtitlesTab, visibleCueSlice, subtitleOffsetMs]);
 
   const filteredStreams = useMemo(() => {
+    if (!isCloudTab) return [];
     const q = streamQuery.trim().toLowerCase();
     if (!q) return streams;
     return streams.filter(
@@ -179,7 +202,7 @@ export const SidePanel = memo(function SidePanel({
         s.category.toLowerCase().includes(q) ||
         s.protocol.toLowerCase().includes(q)
     );
-  }, [streams, streamQuery]);
+  }, [isCloudTab, streams, streamQuery]);
 
   if (!open) return null;
 
@@ -583,50 +606,78 @@ export const SidePanel = memo(function SidePanel({
                   : 'No subtitle lines match your filter.'}
               </div>
             ) : (
-              <ul className="divide-y divide-[var(--border-subtle)]">
-                {shiftedFilteredCues.map(({ cue, shifted }) => {
-                  const isActive = cue.id === activeCueId;
-                  return (
-                    <li
-                      key={cue.id}
-                      className={`flex items-start gap-2 px-3 py-2 transition-colors ${
-                        isActive ? 'bg-[var(--accent-muted)]' : 'hover:bg-white/[0.04]'
-                      }`}
+              <>
+                {filteredCues.length > visibleCueSlice.length && (
+                  <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[#1b1d21] px-3 py-1.5 text-[11px] text-[#8d95a4]">
+                    <span>
+                      Showing {visibleCueSlice.length} of {filteredCues.length} cues around playhead
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowAllCues(true)}
+                      className="font-medium text-[var(--accent)] hover:underline"
                     >
-                      <button
-                        type="button"
-                        onClick={() => onSeekToSeconds(shifted.startMs / 1000)}
-                        className="min-w-0 flex-1 text-left"
+                      Show all
+                    </button>
+                  </div>
+                )}
+                {showAllCues && filteredCues.length > 160 && (
+                  <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[#1b1d21] px-3 py-1.5 text-[11px] text-[#8d95a4]">
+                    <span>Showing all {filteredCues.length} cues</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowAllCues(false)}
+                      className="font-medium text-[var(--accent)] hover:underline"
+                    >
+                      Focus near playhead
+                    </button>
+                  </div>
+                )}
+                <ul className="divide-y divide-[var(--border-subtle)]">
+                  {shiftedFilteredCues.map(({ cue, shifted }) => {
+                    const isActive = cue.id === activeCueId;
+                    return (
+                      <li
+                        key={cue.id}
+                        className={`flex items-start gap-2 px-3 py-2 transition-colors ${
+                          isActive ? 'bg-[var(--accent-muted)]' : 'hover:bg-white/[0.04]'
+                        }`}
                       >
-                        <div className="flex items-center gap-2 font-mono text-[10.5px] text-[#8d95a4] tabular">
-                          <span className={isActive ? 'text-[var(--accent)]' : ''}>
-                            {formatCueShortTime(shifted.startMs)}
-                          </span>
-                          <span aria-hidden="true">→</span>
-                          <span>{formatCueShortTime(shifted.endMs)}</span>
-                        </div>
-                        <p
-                          className={`mt-0.5 text-[12px] leading-snug ${
-                            isActive ? 'font-medium text-white' : 'text-[#d5d9e2]'
-                          }`}
+                        <button
+                          type="button"
+                          onClick={() => onSeekToSeconds(shifted.startMs / 1000)}
+                          className="min-w-0 flex-1 text-left"
                         >
-                          {cue.text}
-                        </p>
-                      </button>
+                          <div className="flex items-center gap-2 font-mono text-[10.5px] text-[#8d95a4] tabular">
+                            <span className={isActive ? 'text-[var(--accent)]' : ''}>
+                              {formatCueShortTime(shifted.startMs)}
+                            </span>
+                            <span aria-hidden="true">→</span>
+                            <span>{formatCueShortTime(shifted.endMs)}</span>
+                          </div>
+                          <p
+                            className={`mt-0.5 text-[12px] leading-snug ${
+                              isActive ? 'font-medium text-white' : 'text-[#d5d9e2]'
+                            }`}
+                          >
+                            {cue.text}
+                          </p>
+                        </button>
 
-                      <button
-                        type="button"
-                        onClick={() => onSyncCueToNow(cue.startMs)}
-                        title={`Align this cue to current playhead (${formatDuration(currentTime)})`}
-                        aria-label={`Sync cue ${cue.index} to current time`}
-                        className="btn-press mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded text-[#8d95a4] hover:bg-white/[0.09] hover:text-[var(--accent)]"
-                      >
-                        <Crosshair className="h-3.5 w-3.5" />
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
+                        <button
+                          type="button"
+                          onClick={() => onSyncCueToNow(cue.startMs)}
+                          title={`Align this cue to current playhead (${formatDuration(currentTime)})`}
+                          aria-label={`Sync cue ${cue.index} to current time`}
+                          className="btn-press mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded text-[#8d95a4] hover:bg-white/[0.09] hover:text-[var(--accent)]"
+                        >
+                          <Crosshair className="h-3.5 w-3.5" />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </>
             )}
           </div>
         )}

@@ -211,7 +211,7 @@ export const PlayerStage = memo(function PlayerStage({
         key={useCors ? 'cors' : 'nocors'}
         ref={videoRef}
         playsInline
-        preload="metadata"
+        preload="auto"
         crossOrigin={useCors ? 'anonymous' : undefined}
         onClick={onTogglePlay}
         style={hasFilter || hasTransform ? { filter: filterCss, transform: transformCss } : undefined}
